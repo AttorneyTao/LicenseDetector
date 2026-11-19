@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import aiohttp
 
-from .archive_utils import analyze_extracted_directory, process_direct_archive_url
+from .archive_utils import analyze_extracted_directory, process_direct_archive_url, _read_local_file
 from .conda_spdx import narrow_metadata_licenses, reduce_only_or_later
 from .utils import analyze_license_content_async, construct_copyright_notice_async, prepare_license_text
 
@@ -190,6 +190,73 @@ async def _archive_fallback(ref,builds,version,input_version):
                                             expected_sha256=distribution.get('sha256'))
 
 
+async def _archive_copyright_evidence(root_dir,source_url,component_name,input_version=None,
+                                      resolved_version=None,font_mode=False,*,distribution,ref):
+    """Read copyright evidence only after verifying this exact distribution."""
+    root=Path(root_dir)
+    info=root/'info' if (root/'info').is_dir() else root
+    index=json.loads((info/'index.json').read_text())
+    if (index.get('name')!=ref.name or str(index.get('version'))!=resolved_version
+            or index.get('build')!=(distribution.get('attrs') or {}).get('build')
+            or index.get('subdir') and index['subdir']!=distribution['basename'].split('/')[0]):
+        raise ValueError('Conda copyright archive package/version/build does not match selected distribution')
+
+    paths={info/'index.json'}
+    if (info/'about.json').is_file():
+        paths.add(info/'about.json')
+    licenses=info/'licenses'
+    if licenses.is_dir():
+        paths.update(p for p in licenses.rglob('*') if p.is_file())
+    for directory in {root,info}:
+        paths.update(p for p in directory.iterdir() if p.is_file()
+                     and p.name.lower().startswith(('license','licence','copying','copyright','notice','readme')))
+    evidence=[]
+    for path in sorted(paths):
+        relative=path.relative_to(root).as_posix()
+        content=await _read_local_file(str(root),relative)
+        if content and content.strip():
+            evidence.append(dict(path=relative,content=content))
+    return {'copyright_evidence':evidence}
+
+
+async def _supplement_copyright(ref,builds,version,metadata_content):
+    """Supplement notices without merging any archive license/link/status fields."""
+    semaphore=asyncio.Semaphore(3)
+
+    async def read_build(distribution):
+        basename=distribution['basename']
+        label=f'/label/{quote(ref.label,safe="")}' if ref.label else ''
+        url=f'https://conda.anaconda.org/{quote(ref.channel,safe="")}{label}/{basename}'
+        source=dict(basename=basename,url=url,paths=[],status='unavailable')
+        async def analyzer(*args,**kwargs):
+            return await _archive_copyright_evidence(*args,**kwargs,distribution=distribution,ref=ref)
+        try:
+            async with semaphore:
+                archive=await process_direct_archive_url(
+                    url,version,ref.name,directory_analyzer=analyzer,
+                    expected_sha256=distribution.get('sha256'))
+            evidence=archive.get('copyright_evidence',[]) if archive else []
+            source.update(paths=[item['path'] for item in evidence],
+                          status='read' if evidence else 'unavailable')
+            return source,evidence
+        except Exception as exc:
+            logger.info('[CONDA] Copyright supplement unavailable (%s)',type(exc).__name__)
+            return source,[]
+
+    unique={build['basename']:build for build in builds}
+    gathered=await asyncio.gather(*(read_build(build) for build in unique.values()))
+    sources=[];contents={}
+    for source,evidence in gathered:
+        sources.append(source)
+        for item in evidence:
+            # Deduplicate file contents before the original LLM extracts notices.
+            contents.setdefault(item['content'].strip(),item['path'])
+    content=metadata_content+''.join(f'\n\nArchive file: {path}\n{text}' for text,path in contents.items())
+    notice=await construct_copyright_notice_async(
+        str(datetime.now().year),ref.name,ref.name,version,ref.name,license_content=content)
+    return notice,sources
+
+
 async def process_conda_package(url,version=None,name=None):
     ref=parse_conda_reference(url)
     result=dict(input_url=url,input_version=version,component_name=ref.name if ref else name,
@@ -245,8 +312,15 @@ async def process_conda_package(url,version=None,name=None):
                 reason+=f'; requested version {requested} unavailable, registry latest {chosen} used'
             result.update(status='success',error=None,repo_url=source,license_type=expression,license_file_license=expression,
                           license_files=source,license_analysis=analysis,has_license_conflict=False,
-                          license_text=prepare_license_text(raw_content),license_determination_reason=reason,
-                          copyright_notice=await construct_copyright_notice_async(str(datetime.now().year),ref.name,ref.name,chosen,ref.name,license_content=raw_content))
+                          license_text=prepare_license_text(raw_content),license_determination_reason=reason)
+            try:
+                notice,sources=await _supplement_copyright(ref,builds,chosen,raw_content)
+            except Exception as exc:
+                # Copyright failures must never enter the license fallback below.
+                logger.info('[CONDA] Copyright supplement unavailable (%s)',type(exc).__name__)
+                notice,sources=None,[]
+            result['copyright_notice']=notice
+            analysis['conda_copyright_sources']=sources
         else:
             archive_attempted=True
             archive=await _archive_fallback(ref,builds,chosen,version)

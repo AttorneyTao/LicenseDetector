@@ -106,7 +106,7 @@ async def test_all_raw_declarations_retained_only_pair_narrowed(isolated):
     assert 'License: GPL-3.0-only' in content and 'or-later' not in content
     assert 'Unrelated latest homepage license' not in content
     assert 'GPL-3.0-or-later' in notice.await_args.kwargs['license_content']
-    archive.assert_not_awaited()
+    assert archive.await_count==3
 
 
 @pytest.mark.asyncio
@@ -125,7 +125,7 @@ async def test_other_cases_use_existing_llm_spdx_structure(isolated,declarations
     assert result['license_type']==expression
     assert 'Do not replace different license versions or families with a set intersection' in model.await_args.args[0]
     for value in declarations:assert f'License: {value}' in model.await_args.args[0]
-    archive.assert_not_awaited()
+    assert archive.await_count==len(declarations)
 
 
 @pytest.mark.asyncio
