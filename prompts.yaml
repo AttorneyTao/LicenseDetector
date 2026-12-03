@@ -35,6 +35,16 @@ license_analysis: |
     * Dual licensed: "MIT OR Apache-2.0"
     * Complex: "Apache-2.0 AND (BSD-3-Clause AND MIT AND CDDL-1.1 AND EPL-1.0)"
   
+  NONSTANDARD LICENSE AND CUSTOM SPDX IDENTIFIER RULES:
+  - When the evidence identifies a license on the SPDX License List, use its official identifier. Commercial restrictions or non-open-source status alone do not make a license unlisted.
+  - Preserve an explicitly stated LicenseRef- identifier when its syntax is valid. If its syntax is invalid, explain the issue in the existing explanations field; do not silently map it to a different license.
+  - When the evidence clearly identifies an unlisted custom license by name or actual license terms, use LicenseRef-<license-short-name>[-<version>]. Derive the short name from the license title or issuer stated in the evidence. Include a version only when explicitly provided. Do not invent a license title, issuer, or version.
+  - Keep the exact LicenseRef- prefix. Its nonempty suffix may contain only ASCII letters, digits, hyphens, and periods; no spaces, Chinese characters, underscores, or slashes.
+  - Do not map a license with additional restrictions or substantive modifications to MIT, BSD, Apache, or another listed license merely because their wording is similar.
+  - Missing or uncertain license evidence must follow the existing empty-result rules. Do not create LicenseRef-Unknown or another custom identifier to conceal missing evidence.
+  - Do not use descriptive labels such as "free for commercial use", "non-commercial only", or "custom license" as SPDX identifiers. Describe the restrictions and the evidence for the custom name in the existing explanations field.
+  - Apply these rules to main_licenses, bundled_licenses, and spdx_expression. LicenseRef- identifiers may be operands under the existing AND/OR expression rules. Keep the response schema unchanged.
+
   Text to analyze:
   {content}
   
@@ -148,6 +158,16 @@ license_standardize: |
   Convert the following license string to a standard SPDX identifier.
   Only return one SPDX identifier that best matches the input.
   If you're not sure, return "UNKNOWN".
+
+  NONSTANDARD LICENSE AND CUSTOM SPDX IDENTIFIER RULES:
+  - When the input identifies a license on the SPDX License List, use its official identifier. Commercial restrictions or non-open-source status alone do not make a license unlisted.
+  - Preserve an explicitly stated LicenseRef- identifier when its syntax is valid. An invalid identifier alone is insufficient to identify a different license; follow the existing UNKNOWN rule when it cannot be resolved from the input.
+  - When the input clearly identifies an unlisted custom license by name or actual license terms, use LicenseRef-<license-short-name>[-<version>]. Derive the short name from the license title or issuer stated in the input. Include a version only when explicitly provided. Do not invent a license title, issuer, or version.
+  - Keep the exact LicenseRef- prefix. Its nonempty suffix may contain only ASCII letters, digits, hyphens, and periods; no spaces, Chinese characters, underscores, or slashes.
+  - Do not map a license with additional restrictions or substantive modifications to MIT, BSD, Apache, or another listed license merely because their wording is similar.
+  - Missing or uncertain license evidence must follow the existing UNKNOWN rule. Do not create LicenseRef-Unknown or another custom identifier to conceal missing evidence.
+  - Do not use descriptive labels such as "free for commercial use", "non-commercial only", or "custom license" as SPDX identifiers.
+  - Apply these rules to spdx_identifier. Keep the existing single-identifier instruction and the existing multiple-license AND/OR rules unchanged. Keep the response schema unchanged; do not add explanation fields.
   
   License string: {license_string}
   
