@@ -32,7 +32,10 @@ from urllib.parse import urlparse, quote, unquote, urljoin
 import aiohttp
 from bs4 import BeautifulSoup
 
+from core.config import SCORE_THRESHOLD
+from core.llm_service import complete_async
 from core.utils import (
+    PROMPTS,
     analyze_license_content_async,
     infer_deb_vendor,
     is_blank_value,
@@ -583,7 +586,7 @@ async def _fetch_copyright(info: Dict[str, Any]) -> Tuple[Optional[str], Optiona
 _DEP5_FORMAT_MARKER = "copyright-format/1.0"
 
 # DEP-5 使用 Debian 自己的许可证短名，与 SPDX 标识符并不一致，这里做映射。
-# 未收录的短名保持原样输出，风险等级会落到 unknown，便于后续补充。
+# 未收录的短名由 process_deb_package 交给现有 LLM 标准化任务。
 _DEP5_LICENSE_MAP = {
     "expat": "MIT",
     "mit": "MIT",
@@ -672,7 +675,10 @@ def _parse_dep5_stanzas(text: str) -> List[Dict[str, str]]:
     return stanzas
 
 
-def dep5_license_to_spdx(short_name: Optional[str]) -> Optional[str]:
+def dep5_license_to_spdx(
+    short_name: Optional[str], normalized: Optional[Dict[str, str]] = None,
+    unmapped: Optional[set] = None,
+) -> Optional[str]:
     """把 DEP-5 的许可证短名转成 SPDX 表达式。
 
     支持 DEP-5 允许的 ``A or B`` / ``A and B`` 组合，以及
@@ -691,21 +697,27 @@ def dep5_license_to_spdx(short_name: Optional[str]) -> Optional[str]:
         key = parts[0].strip().lower()
         if not key:
             return None
-        return _DEP5_LICENSE_MAP.get(key, parts[0].strip())
+        if normalized and key in normalized:
+            return normalized[key]
+        if key in _DEP5_LICENSE_MAP:
+            return _DEP5_LICENSE_MAP[key]
+        if unmapped is not None:
+            unmapped.add(parts[0].strip())
+        return parts[0].strip()
 
     rendered: List[str] = []
     for index, part in enumerate(parts):
         if index % 2 == 1:  # 运算符
             rendered.append(part.upper())
             continue
-        atom = dep5_license_to_spdx(part)
+        atom = dep5_license_to_spdx(part, normalized, unmapped)
         if not atom:
             return None
         rendered.append(atom)
     return " ".join(rendered)
 
 
-def parse_dep5_copyright(text: str) -> Dict[str, Any]:
+def parse_dep5_copyright(text: str, normalized: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """确定性解析 DEP-5 copyright 文件。
 
     Returns:
@@ -742,13 +754,14 @@ def parse_dep5_copyright(text: str) -> Dict[str, Any]:
         (s for s in files_stanzas if s.get("Files", "").strip() in {"*", "*.*"}),
         files_stanzas[0],
     )
-    primary_license = dep5_license_to_spdx(primary_stanza.get("License"))
+    unmapped: set = set()
+    primary_license = dep5_license_to_spdx(primary_stanza.get("License"), normalized, unmapped)
 
     bundled: List[str] = []
     for stanza in files_stanzas:
         if stanza is primary_stanza:
             continue
-        spdx = dep5_license_to_spdx(stanza.get("License"))
+        spdx = dep5_license_to_spdx(stanza.get("License"), normalized, unmapped)
         if spdx and spdx != primary_license and spdx not in bundled:
             bundled.append(spdx)
 
@@ -768,7 +781,44 @@ def parse_dep5_copyright(text: str) -> Dict[str, Any]:
         "copyright_notice": copyright_notice or None,
         "upstream_source": header.get("Source") or header.get("Upstream-Source"),
         "upstream_name": header.get("Upstream-Name"),
+        "unmapped_licenses": sorted(unmapped),
     }
+
+
+async def _standardize_dep5_licenses(text: str, names: List[str]) -> Dict[str, str]:
+    """Use the existing license_standardize task once per unmapped short name."""
+    definitions: Dict[str, str] = {}
+    for stanza in _parse_dep5_stanzas(text):
+        key = stanza.get("License", "").casefold()
+        definition = stanza.get("License__full") or ""
+        if key and len(definition) > len(definitions.get(key, "")):
+            definitions[key] = definition
+    normalized: Dict[str, str] = {}
+    seen = set()
+    for name in dict.fromkeys(names):
+        if name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        try:
+            license_string = definitions.get(name.casefold()) or name
+            response = await complete_async(
+                "license_standardize",
+                PROMPTS["license_standardize"].format(license_string=license_string),
+            )
+            match = re.search(r"\{.*\}", response or "", re.DOTALL)
+            data = json.loads(match.group()) if match else {}
+            identifier = data.get("spdx_identifier")
+            confidence = data.get("confidence", 0)
+            if (isinstance(identifier, str) and identifier.strip()
+                    and identifier.strip().upper() not in {"UNKNOWN", "NOASSERTION"}
+                    and isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+                    and SCORE_THRESHOLD / 100 <= confidence <= 1):
+                normalized[name.casefold()] = identifier.strip()
+            else:
+                substep_logger.warning("[DEB] SPDX 标准化未确认: %s", name)
+        except Exception as exc:
+            substep_logger.warning("[DEB] SPDX 标准化失败: %s (%s)", name, exc)
+    return normalized
 
 
 def _compose_spdx_expression(primary: Optional[str], bundled: List[str]) -> Optional[str]:
@@ -865,16 +915,27 @@ async def process_deb_package(
         )
 
     parsed = parse_dep5_copyright(copyright_text)
+    unmapped = parsed.get("unmapped_licenses") or []
+    normalized = {}
+    if unmapped:
+        normalized = await _standardize_dep5_licenses(copyright_text, unmapped)
+        parsed = parse_dep5_copyright(copyright_text, normalized)
     license_expression = parsed.get("spdx_expression")
-    license_source = "dep5"
+    unresolved = parsed.get("unmapped_licenses") or []
+    if unresolved:
+        # Do not silently drop an unconfirmed obligation or publish its raw name as SPDX.
+        license_expression = None
+    license_source = "dep5+llm" if unmapped else "dep5"
     license_analysis: Dict[str, Any] = {
         "license_source": license_source,
         "primary_license": parsed.get("primary_license"),
         "bundled_licenses": parsed.get("bundled_licenses") or [],
         "spdx_expression": license_expression,
     }
+    if unmapped:
+        license_analysis.update(normalized_licenses=normalized, unresolved_licenses=unresolved)
 
-    if not license_expression:
+    if not license_expression and not unmapped:
         # 老包的 copyright 是自由文本，没有可解析的结构，此时才动用 LLM
         reason = "非 DEP-5 格式" if not parsed.get("is_dep5") else "DEP-5 中未解析出许可证"
         substep_logger.info(f"[DEB] {reason}，改用 LLM 分析 copyright 原文: {copyright_url}")
@@ -895,6 +956,8 @@ async def process_deb_package(
     )
     if info.get("version_reason"):
         determination += "; " + info["version_reason"]
+    if unresolved:
+        determination += "; 未完成 SPDX 标准化: " + ", ".join(unresolved)
     license_analysis["license_determination_reason"] = determination
 
     return {

@@ -1078,15 +1078,28 @@ def _output_license_items(concluded_license: Optional[str]) -> tuple[List[str], 
     """生成展示列及风险列共用的去重项目，保留首次出现顺序。"""
     if concluded_license is None or (isinstance(concluded_license, float) and pd.isna(concluded_license)):
         return [], ""
-    expr = re.sub(r"[()]", " ", str(concluded_license))
-    # Others 是整行的第三方提示；先摘出，避免重复许可证带提示时无法去重。
-    marker_pattern = r"(?i)(?<![\w-])AND(?![\w-])\s+Others\b"
+    expr = str(concluded_license)
+    # Others 是整行的第三方提示，选择和去重后再追加。
+    marker_pattern = r"(?i)(?<![\w-])AND(?![\w-])(?:\s|\()+Others\b"
     markers = re.findall(marker_pattern, expr)
-    marker = " ".join(markers[0].split()) if markers else ""
-    expr = re.sub(marker_pattern, " ", expr)
-    expr = re.sub(r"(?i)(?<![\w-])AND(?![\w-])", ";", expr)
+    marker = " ".join(re.sub(r"[()]", " ", markers[0]).split()) if markers else ""
+    expr = " AND ".join(part.strip() for part in expr.split(";") if part.strip())
+    if not expr.strip():
+        return [], marker
+    tokens = _tokenize_spdx(expr)
+    try:
+        selected, pos = _parse_output_license_and(tokens, 0, _load_risk_config())
+        if pos != len(tokens):
+            raise _SpdxSyntaxError(f"存在无法解析的多余 token: {tokens[pos]}")
+        parts = [license_id for license_id, _ in selected if not marker or license_id.casefold() != "others"]
+    except _SpdxSyntaxError as exc:
+        # Preserve the existing text fallback for malformed input only.
+        logger.warning("输出许可项目解析失败，保留原展示方式: %s (%s)", expr, exc)
+        expr = re.sub(r"[()]", " ", expr)
+        expr = re.sub(marker_pattern, " ", expr)
+        parts = re.split(r"(?i)(?<![\w-])AND(?![\w-])", expr)
     items, seen = [], set()
-    for part in expr.split(";"):
+    for part in parts:
         item = " ".join(part.split())
         key = item.casefold()
         if item and key not in seen:
@@ -1103,58 +1116,52 @@ def format_concluded_license_semicolon(concluded_license: Optional[str]) -> Opti
     return " ".join(part for part in ("; ".join(items), marker) if part)
 
 
-def _parse_output_risk_term(tokens: List[str], pos: int, config: Dict[str, Any]):
+def _parse_output_license_term(tokens: List[str], pos: int, config: Dict[str, Any]):
     if pos >= len(tokens):
         raise _SpdxSyntaxError("表达式意外结束")
     token = tokens[pos]
     if token == "(":
-        risks, pos = _parse_output_risk_and(tokens, pos + 1, config)
+        items, pos = _parse_output_license_and(tokens, pos + 1, config)
         if pos >= len(tokens) or tokens[pos] != ")":
             raise _SpdxSyntaxError("括号不匹配")
-        return risks, pos + 1
+        return items, pos + 1
     if token == ")" or token.upper() in _SPDX_OPERATORS:
         raise _SpdxSyntaxError(f"意外的 token: {token}")
     pos += 1
+    license_id = token
     if pos < len(tokens) and tokens[pos].upper() == "WITH":
         if pos + 1 >= len(tokens) or tokens[pos + 1] in ("(", ")") or tokens[pos + 1].upper() in _SPDX_OPERATORS:
             raise _SpdxSyntaxError("WITH 缺少例外条款")
+        license_id += " WITH " + tokens[pos + 1]
         pos += 2
     risk = _risk_of_token(token, config)
-    return ([risk] if risk is not None else []), pos
+    return [(license_id, risk)], pos
 
 
-def _parse_output_risk_or(tokens: List[str], pos: int, config: Dict[str, Any]):
+def _parse_output_license_or(tokens: List[str], pos: int, config: Dict[str, Any]):
     """Resolve OR within one AND item by choosing its least risky branch."""
     branches = []
-    risks, pos = _parse_output_risk_term(tokens, pos, config)
-    branches.append(risks)
+    items, pos = _parse_output_license_term(tokens, pos, config)
+    branches.append(items)
     while pos < len(tokens) and tokens[pos].upper() == "OR":
-        risks, pos = _parse_output_risk_term(tokens, pos + 1, config)
-        branches.append(risks)
+        items, pos = _parse_output_license_term(tokens, pos + 1, config)
+        branches.append(items)
     if len(branches) == 1:
         return branches[0], pos
-    candidates = [branch for branch in branches if branch]
-    if not candidates:
-        return [], pos
-    determinate = [
-        branch for branch in candidates
-        if _combine_and(branch, config) != config["default"]
-    ]
-    selected = max(
-        determinate or candidates,
-        key=lambda branch: _severity_index(_combine_and(branch, config), config["severity_order"]),
-    )
-    return selected, pos
+    levels = [_combine_and([risk for _, risk in branch], config) for branch in branches]
+    selected_level = _combine_or(levels, config)
+    # Use the existing OR risk rule; ties retain the first branch.
+    return branches[levels.index(selected_level)], pos
 
 
-def _parse_output_risk_and(tokens: List[str], pos: int, config: Dict[str, Any]):
+def _parse_output_license_and(tokens: List[str], pos: int, config: Dict[str, Any]):
     """Keep the risk of each AND item in source order; OR binds first."""
-    risks, pos = _parse_output_risk_or(tokens, pos, config)
-    all_risks = list(risks)
+    items, pos = _parse_output_license_or(tokens, pos, config)
+    all_items = list(items)
     while pos < len(tokens) and tokens[pos].upper() == "AND":
-        risks, pos = _parse_output_risk_or(tokens, pos + 1, config)
-        all_risks.extend(risks)
-    return all_risks, pos
+        items, pos = _parse_output_license_or(tokens, pos + 1, config)
+        all_items.extend(items)
+    return all_items, pos
 
 
 def get_output_risk_levels(concluded_license: Optional[str]) -> str:
@@ -1163,18 +1170,7 @@ def get_output_risk_levels(concluded_license: Optional[str]) -> str:
     labels = config["labels"]
     default_label = labels.get(config["default"], config["default"])
     items, _ = _output_license_items(concluded_license)
-    output = []
-    for item in items:
-        tokens = _tokenize_spdx(item)
-        try:
-            risks, pos = _parse_output_risk_and(tokens, 0, config)
-            if pos != len(tokens):
-                raise _SpdxSyntaxError(f"存在无法解析的多余 token: {tokens[pos]}")
-            level = _combine_and(risks, config)
-            output.append(labels.get(level, level) if level is not None else default_label)
-        except _SpdxSyntaxError as exc:
-            logger.warning("输出风险项目解析失败，沿用原风险结果: %s (%s)", item, exc)
-            output.append(get_risk_level(item))
+    output = [get_risk_level(item) for item in items]
     return ";".join(output) if output else default_label
 
 

@@ -49,5 +49,5 @@ def test_invalid_expression_is_not_flattened(bad):
 def test_existing_display_and_risk_use_final_expression():
     final=reduce_only_or_later('GPL-3.0-or-later AND GPL-3.0-only AND (MIT OR BSD-3-Clause)')
     assert final=='GPL-3.0-only AND (MIT OR BSD-3-Clause)'
-    assert format_concluded_license_semicolon(final)=='GPL-3.0-only; MIT OR BSD-3-Clause'
+    assert format_concluded_license_semicolon(final)=='GPL-3.0-only; MIT'
     assert get_output_risk_levels(final)=='高风险;低风险'

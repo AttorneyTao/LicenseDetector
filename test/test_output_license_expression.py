@@ -10,8 +10,8 @@ from core.utils import format_concluded_license_semicolon, get_output_risk_level
     ("MIT AND Apache-2.0", "MIT; Apache-2.0"),
     ("MIT AND Others", "MIT AND Others"),
     ("MIT AND Apache-2.0 AND Others", "MIT; Apache-2.0 AND Others"),
-    ("(MIT OR GPL-3.0) AND LGPL-2.1", "MIT OR GPL-3.0; LGPL-2.1"),
-    ("MIT OR GPL-3.0 AND LGPL-2.1", "MIT OR GPL-3.0; LGPL-2.1"),
+    ("(MIT OR GPL-3.0) AND LGPL-2.1", "MIT; LGPL-2.1"),
+    ("MIT OR GPL-3.0 AND LGPL-2.1", "MIT; LGPL-2.1"),
     ("MIT and others", "MIT and others"),
     ("Brand-AND-Identifier", "Brand-AND-Identifier"),
     ("(MIT)AND(GPL-3.0)", "MIT; GPL-3.0"),
@@ -27,7 +27,7 @@ def test_semicolon_column_formats_license_items(expression, expected):
     ("(MIT OR GPL-3.0-only) AND LGPL-2.1", "低风险;中风险"),
     ("MIT OR GPL-3.0-only AND LGPL-2.1", "低风险;中风险"),
     ("GPL-3.0-only OR (MIT AND LGPL-2.1)", "低风险;中风险"),
-    ("(MIT AND GPL-3.0-only) OR (Apache-2.0 AND MPL-2.0)", "低风险;低风险;中风险"),
+    ("(MIT AND GPL-3.0-only) OR (Apache-2.0 AND MPL-2.0)", "低风险;中风险"),
     ("GPL-2.0-only WITH Classpath-exception-2.0 AND MIT", "高风险;低风险"),
     ("MIT AND Others", "低风险"),
     ("MIT AND SomeWeirdLicense", "低风险;未知风险"),
@@ -75,20 +75,20 @@ async def test_cli_excel_has_new_column_and_separate_risks(monkeypatch, tmp_path
     headers = rows[0]
     assert headers.index("concluded_license_semicolon") == headers.index("concluded_license") + 1
     assert rows[1][headers.index("concluded_license")] == "(MIT OR GPL-3.0-only) AND LGPL-2.1"
-    assert rows[1][headers.index("concluded_license_semicolon")] == "MIT OR GPL-3.0-only; LGPL-2.1"
+    assert rows[1][headers.index("concluded_license_semicolon")] == "MIT; LGPL-2.1"
     assert rows[1][headers.index("risk_level")] == "低风险;中风险"
 
 
 DEDUPLICATED_CASES = [
     ('MIT AND (Apache-2.0 AND MIT)', 'MIT; Apache-2.0', '低风险;低风险'),
-    ('(MIT OR Apache-2.0) AND (MIT OR Apache-2.0)', 'MIT OR Apache-2.0', '低风险'),
+    ('(MIT OR Apache-2.0) AND (MIT OR Apache-2.0)', 'MIT', '低风险'),
     ('MIT AND MIT AND Others', 'MIT AND Others', '低风险'),
     ('MIT AND Apache-2.0 AND MIT AND Others', 'MIT; Apache-2.0 AND Others', '低风险;低风险'),
     ('((MIT AND MIT) AND (GPL-3.0-only AND MIT))', 'MIT; GPL-3.0-only', '低风险;高风险'),
-    ('MIT AND (MIT OR GPL-3.0-only)', 'MIT; MIT OR GPL-3.0-only', '低风险;低风险'),
-    ('GPL-3.0-only OR (MIT AND LGPL-2.1)', 'GPL-3.0-only OR MIT; LGPL-2.1', '低风险;中风险'),
+    ('MIT AND (MIT OR GPL-3.0-only)', 'MIT', '低风险'),
+    ('GPL-3.0-only OR (MIT AND LGPL-2.1)', 'MIT; LGPL-2.1', '低风险;中风险'),
     ('(MIT AND GPL-3.0-only) OR (Apache-2.0 AND MPL-2.0)',
-     'MIT; GPL-3.0-only OR Apache-2.0; MPL-2.0', '低风险;低风险;中风险'),
+     'Apache-2.0; MPL-2.0', '低风险;中风险'),
     ('GPL-2.0-only WITH Classpath-exception-2.0 AND (GPL-2.0-only WITH Classpath-exception-2.0)',
      'GPL-2.0-only WITH Classpath-exception-2.0', '高风险'),
     ('GPL-2.0-only WITH Classpath-exception-2.0 AND GPL-2.0-only',
@@ -168,3 +168,40 @@ def test_actual_excel_export_has_deduplicated_licenses_and_matching_risks(monkey
         assert record['concluded_license_semicolon'] == display
         assert record['risk_level'] == risks
     workbook.close()
+
+
+@pytest.mark.parametrize(('expression', 'expected'), [
+    ('Artistic-1.0 OR GPL-1.0-or-later', 'Artistic-1.0'),
+    ('GPL-1.0-or-later OR Artistic-1.0', 'Artistic-1.0'),
+    ('MIT OR LicenseRef-UnknownRisk', 'MIT'),
+    ('LicenseRef-UnknownRisk OR MIT', 'MIT'),
+    ('MIT OR Apache-2.0', 'MIT'),
+    ('MIT AND (GPL-3.0-only OR MIT)', 'MIT'),
+    ('GPL-3.0-only WITH GCC-exception-3.1 AND (Artistic-1.0 OR GPL-1.0-or-later)',
+     'GPL-3.0-only WITH GCC-exception-3.1; Artistic-1.0'),
+    ('(MIT AND (BSD-3-Clause OR GPL-3.0-only)) OR (Apache-2.0 AND LGPL-2.1-only)',
+     'MIT; BSD-3-Clause'),
+    ('(MIT OR GPL-3.0-only) AND (Others)', 'MIT AND Others'),
+    ('MIT AND (Apache-2.0 AND Others)', 'MIT; Apache-2.0 AND Others'),
+])
+def test_or_selection_retains_identifiers_and_exception_scope(expression, expected):
+    from core.utils import get_risk_level
+    assert format_concluded_license_semicolon(expression) == expected
+    assert get_output_risk_levels(expression) == ';'.join(get_risk_level(i.strip()) for i in expected.split(';'))
+
+
+def test_gcc_batch_expression_selects_artistic_and_keeps_original_evidence():
+    items = ['GPL-3.0-or-later', 'GPL-3.0-or-later WITH GCC-exception-3.1',
+             'GFDL-1.2-only', 'GFDL-1.3-or-later', 'BSD-3-Clause', 'NCSA', 'MIT',
+             'LGPL-2.0-or-later', 'LGPL-2.1-or-later', 'BSD-4-Clause', 'BSD-2-Clause',
+             'Zlib', 'Artistic-1.0', 'GPL-2.0-or-later', 'Unicode-DFS-2013']
+    expression = ' AND '.join('(Artistic-1.0 OR GPL-1.0-or-later)' if i == 'Artistic-1.0' else i
+                              for i in items)
+    display = '; '.join(items)
+    for value in [expression, expression.replace(' AND ', '; ')]:
+        assert format_concluded_license_semicolon(value) == display
+        assert ' OR ' not in format_concluded_license_semicolon(value)
+        assert len(get_output_risk_levels(value).split(';')) == len(items)
+    output = _generate_output([dict(input_name='libgomp1', license_type=expression, status='success')]).iloc[0]
+    assert output.concluded_license == expression
+    assert output.concluded_license_semicolon == display
