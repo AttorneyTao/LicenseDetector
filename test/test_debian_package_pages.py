@@ -112,13 +112,13 @@ async def test_binary_source_mapping_reuses_dep5(monkeypatch, architecture):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [None, VERSION, "1.2.13.dfsg-1+deb12u1"])
+@pytest.mark.parametrize("version", [None, float('nan'), '', '  ', VERSION, "1.2.13.dfsg-1+deb12u1"])
 async def test_source_page_and_optional_version(monkeypatch, version):
     mock_http(monkeypatch, pages(None))
     result = await deb.process_deb_package(f"{ROOT}/source/bookworm/zlib", version)
     assert result["status"] == "success"
     assert result["resolved_version"] == VERSION
-    assert result["input_version"] == version
+    assert result["input_version"] == (None if version is None or pd.isna(version) or not version.strip() else version)
     assert result["license_files"] == metadata()
 
 
@@ -318,7 +318,8 @@ async def test_cli_api_dispatch_and_no_generic_fallback(monkeypatch, tmp_path, e
 
 
 @pytest.mark.parametrize("entry", ["cli", "api"])
-def test_excel_version_column_controls_native_output(monkeypatch, tmp_path, entry):
+@pytest.mark.parametrize("input_version", [OLD, None])
+def test_excel_version_column_controls_native_output(monkeypatch, tmp_path, entry, input_version):
     import asyncio
     import io
     import api
@@ -327,13 +328,14 @@ def test_excel_version_column_controls_native_output(monkeypatch, tmp_path, entr
     from openpyxl import load_workbook
 
     data = pages(None)
-    link = deb.build_copyright_urls(dict(vendor="debian", source_name="zlib", source_version=OLD))[0]
+    link = (deb.build_copyright_urls(dict(vendor="debian", source_name="zlib", source_version=OLD))[0]
+            if input_version else metadata())
     data[link] = DEP5.replace("Zlib", "Expat")
     mock_http(monkeypatch, data)
     monkeypatch.chdir(tmp_path)
     input_url = f"{ROOT}/bookworm/zlib1g"
     buffer = io.BytesIO()
-    pd.DataFrame([dict(name="zlib1g", version=OLD, github_url=input_url,
+    pd.DataFrame([dict(name="zlib1g", version=input_version, github_url=input_url,
                        package_manager="deb", serial_number="001")]).to_excel(buffer, index=False)
     if entry == "cli":
         monkeypatch.setattr(main, "initialize_api", AsyncMock(return_value=object()))

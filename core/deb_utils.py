@@ -35,6 +35,7 @@ from bs4 import BeautifulSoup
 from core.utils import (
     analyze_license_content_async,
     infer_deb_vendor,
+    is_blank_value,
     prepare_license_text,
 )
 
@@ -828,10 +829,12 @@ async def process_deb_package(
     except ValueError:
         return _error_result(url, version, name, "无法解析的 deb 包地址")
 
+    page_ref = _parse_packages_debian_url(url)
+    if page_ref:
+        version = None if is_blank_value(version) else str(version).strip()
     requested_version = version or url_version
     logger.info(f"[DEB] 开始分析 {vendor} 包 {pkg_name} (version={requested_version})")
 
-    page_ref = _parse_packages_debian_url(url)
     info = (await _resolve_packages_debian_page(page_ref, requested_version)
             if page_ref else await resolve_deb_package(vendor, pkg_name, requested_version))
     if not info:
