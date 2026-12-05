@@ -134,6 +134,10 @@ async def retry_with_purl(row, original, retry):
     try:
         if is_purl(row.get('github_url')):
             return original  # This row has already entered the same purl workflow.
+        if urlparse(str(row.get('github_url') or '')).hostname == 'packages.debian.org':
+            # A generic deb purl loses this URL's suite and architecture and may
+            # resolve to Ubuntu. The package-page handler already retries copyright sources.
+            return original
         has_license = _has_license(original)
         requested = row.get('version')
         github_default = (

@@ -27,9 +27,10 @@ import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse, quote
+from urllib.parse import urlparse, quote, unquote, urljoin
 
 import aiohttp
+from bs4 import BeautifulSoup
 
 from core.utils import (
     analyze_license_content_async,
@@ -66,6 +67,32 @@ VENDOR_DEBIAN = "debian"
 # URL 识别与解析
 # ---------------------------------------------------------------------------
 
+def _parse_packages_debian_url(url: str) -> Optional[Dict[str, Any]]:
+    if not isinstance(url, str):
+        return None
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != "packages.debian.org":
+        return None
+    parts = parsed.path.strip("/").split("/")
+    if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", parts[0]):
+        parts = parts[1:]
+    if not parts:
+        return None
+    source = parts[0] == "source"
+    if source:
+        parts = parts[1:]
+    if len(parts) not in {2, 3}:
+        return None
+    suite, name = parts[0], parts[-1]
+    if (suite in {"search", "search_contents", "source"}
+            or name in {"allpackages", "index", "download", "filelist"}
+            or not all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", p) for p in parts)
+            or len(name) < 2):
+        return None
+    return {"suite": suite, "name": name, "architecture": parts[1] if len(parts) == 3 else None,
+            "is_source": source}
+
+
 def is_deb_package_url(url: Any) -> bool:
     """判断 URL 是否指向 Debian / Ubuntu 的包页面。"""
     if not isinstance(url, str) or not url.strip():
@@ -76,6 +103,8 @@ def is_deb_package_url(url: Any) -> bool:
     if host in {"launchpad.net", "www.launchpad.net"} and path.startswith("ubuntu/+source/"):
         return True
     if host == "sources.debian.org" and path.startswith("src/"):
+        return True
+    if _parse_packages_debian_url(url):
         return True
     return False
 
@@ -89,6 +118,10 @@ def parse_deb_url(url: str) -> Tuple[str, str, Optional[str]]:
     parsed = urlparse((url or "").strip())
     host = parsed.netloc.lower()
     parts = [p for p in parsed.path.split("/") if p]
+
+    package_page = _parse_packages_debian_url(url)
+    if package_page:
+        return VENDOR_DEBIAN, package_page["name"], None
 
     if host in {"launchpad.net", "www.launchpad.net"} and len(parts) >= 3:
         # /ubuntu/+source/<name>[/<version>]
@@ -398,11 +431,145 @@ def build_copyright_urls(info: Dict[str, Any]) -> List[str]:
     ]
 
 
+def _package_page_version(soup: BeautifulSoup, name: str, source: bool) -> Optional[str]:
+    heading = soup.find("h1")
+    if heading is None:
+        return None
+    label = "Source Package" if source else "Package"
+    match = re.match(rf"^{label}:\s*{re.escape(name)}\s+\(([^)]+)\)",
+                     heading.get_text(" ", strip=True))
+    if not match:
+        return None
+    # Architecture-neutral pages can say '(version and others)'.
+    version = match[1].removesuffix(" and others")
+    return version if re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", version) else None
+
+
+def _packages_debian_page_url(ref: Dict[str, Any]) -> str:
+    """Normalize language-prefixed links and request English page headings."""
+    path = "/source" if ref["is_source"] else ""
+    path += "/" + ref["suite"]
+    if ref["architecture"]:
+        path += "/" + ref["architecture"]
+    return f"https://packages.debian.org{path}/{ref['name']}?lang=en"
+
+
+async def _resolve_packages_debian_page(
+    ref: Dict[str, Any], requested: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Adapt a suite-specific package page to the existing copyright pipeline."""
+    page_url = _packages_debian_page_url(ref)
+    html = await _http_get(page_url)
+    if not isinstance(html, str):
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+    binary_version = _package_page_version(soup, ref["name"], ref["is_source"])
+    if not binary_version:
+        return None
+
+    source_name = ref["name"]
+    source_soup = soup
+    if not ref["is_source"]:
+        source_link = soup.select_one('#psource a[href]')
+        if source_link is None:
+            return None
+        source_url = urljoin(page_url, source_link["href"])
+        source_ref = _parse_packages_debian_url(source_url)
+        if (not source_ref or not source_ref["is_source"]
+                or source_ref["suite"] != ref["suite"]
+                or source_ref["architecture"] != ref["architecture"]):
+            return None
+        source_name = source_ref["name"]
+        source_html = await _http_get(_packages_debian_page_url(source_ref))
+        if not isinstance(source_html, str):
+            return None
+        source_soup = BeautifulSoup(source_html, "html.parser")
+
+    source_version = _package_page_version(source_soup, source_name, True)
+    if not source_version:
+        return None
+    info = {
+        "vendor": VENDOR_DEBIAN, "source_name": source_name,
+        "source_version": source_version, "component": "main",
+        "binary_name": ref["name"], "binary_version": binary_version,
+        "package_page": page_url,
+        "matched_requested": _versions_equal(requested, binary_version)
+                             or _versions_equal(requested, source_version),
+    }
+    # The official link also identifies the archive component; section names
+    # such as 'libs' in the breadcrumb are unrelated to this component.
+    for link in source_soup.select('a[href]'):
+        target = urlparse(urljoin(page_url, link["href"]))
+        path = unquote(target.path)
+        match = re.fullmatch(
+            rf"/changelogs/+([^/]+)/{re.escape(pool_prefix(source_name))}/"
+            rf"{re.escape(source_name)}/{re.escape(source_name)}_"
+            rf"{re.escape(strip_epoch(source_version))}_copyright", path,
+        )
+        if (target.scheme == "https" and target.netloc == "metadata.ftp-master.debian.org"
+                and match and match[1] in {"main", "contrib", "non-free", "non-free-firmware"}):
+            info["component"] = match[1]
+            info["copyright_url"] = target.geturl()
+            break
+    else:
+        # Without the explicit link, use a component declared by the source page.
+        keywords = source_soup.find("meta", attrs={"name": "Keywords"})
+        components = set((keywords.get("content", "") if keywords else "").replace(",", " ").split())
+        area = components & {"main", "contrib", "non-free", "non-free-firmware"}
+        if len(area) != 1:
+            return None
+        info["component"] = area.pop()
+
+    if requested and not info["matched_requested"]:
+        # Prefer an exact version still indexed for this suite/architecture.
+        # Do not use the generic resolver here: it may choose another suite or Ubuntu.
+        suites = {ref["suite"]}
+        for link in soup.select('#pnavbar a[href]'):
+            text = link.get_text(" ", strip=True)
+            alias = re.fullmatch(r"([a-z0-9.-]+)\s+\(([a-z0-9.-]+)\)", text)
+            if alias and ref["suite"] in alias.groups():
+                suites.update(alias.groups())
+        data = await _http_get(f"{DEBIAN_MADISON}?package={quote(ref['name'])}&f=json", as_json=True)
+        for block in data if isinstance(data, list) else []:
+            if not isinstance(block, dict) or not isinstance(block.get(ref["name"]), dict):
+                continue
+            for suite, versions in block[ref["name"]].items():
+                if not isinstance(versions, dict):
+                    continue
+                if suite not in suites:
+                    continue
+                for binary, candidate in versions.items():
+                    if not isinstance(candidate, dict):
+                        continue
+                    source = candidate.get("source") or ref["name"]
+                    actual = candidate.get("source_version") or binary
+                    architectures = candidate.get("architectures") or []
+                    if (source != source_name or not _versions_equal(requested, binary)
+                            or (ref["architecture"] and ref["architecture"] not in architectures)
+                            or (ref["is_source"] and not _versions_equal(requested, actual))):
+                        continue
+                    info.update(source_version=actual, binary_version=binary,
+                                component=candidate.get("component") or info["component"],
+                                matched_requested=True)
+                    info.pop("copyright_url", None)  # The page link describes a different version.
+                    return info
+        info["version_reason"] = (
+            f"未能取得请求版本 {requested} 的 copyright，"
+            f"在 {ref['suite']}{('/' + ref['architecture']) if ref['architecture'] else ''} "
+            f"使用页面版本 {binary_version}（源码版本 {source_version}）"
+        )
+    return info
+
+
 async def _fetch_copyright(info: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     """依次尝试各个 copyright 地址，返回 (原文, 命中的 URL)。"""
-    for url in build_copyright_urls(info):
+    urls = list(dict.fromkeys(([info["copyright_url"]] if info.get("copyright_url") else [])
+                             + build_copyright_urls(info)))
+    for url in urls:
         text = await _http_get(url)
         if text and text.strip():
+            if info.get("package_page") and re.search(r"<(?:!doctype\s+html|html|head|body)\b", text, re.I):
+                continue
             substep_logger.info(f"[DEB] 已获取 copyright: {url}")
             return text, url
     return None, None
@@ -664,14 +831,29 @@ async def process_deb_package(
     requested_version = version or url_version
     logger.info(f"[DEB] 开始分析 {vendor} 包 {pkg_name} (version={requested_version})")
 
-    info = await resolve_deb_package(vendor, pkg_name, requested_version)
+    page_ref = _parse_packages_debian_url(url)
+    info = (await _resolve_packages_debian_page(page_ref, requested_version)
+            if page_ref else await resolve_deb_package(vendor, pkg_name, requested_version))
     if not info:
         return _no_license_result(
             url, requested_version, name or pkg_name,
             f"未能在 Debian / Ubuntu 归档中找到包 {pkg_name}",
         )
 
-    copyright_text, copyright_url = await _fetch_copyright(info)
+    copyright_text, copyright_url = None, None
+    if (page_ref and requested_version and not info.get("matched_requested")
+            and re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", requested_version)):
+        # The input version remains authoritative even when the rolling suite
+        # page/index only lists newer releases. Try that exact source copyright
+        # before falling back to the page version; never relabel a newer link.
+        exact_info = dict(info, source_version=requested_version, matched_requested=True)
+        exact_info.pop("copyright_url", None)
+        exact_info.pop("version_reason", None)
+        copyright_text, copyright_url = await _fetch_copyright(exact_info)
+        if copyright_text:
+            info = exact_info
+    if not copyright_text:
+        copyright_text, copyright_url = await _fetch_copyright(info)
     if not copyright_text:
         return _no_license_result(
             url, requested_version, name or info["source_name"],
@@ -708,6 +890,8 @@ async def process_deb_package(
         if license_expression
         else f"未能从 copyright 文件判定许可证: {copyright_url}"
     )
+    if info.get("version_reason"):
+        determination += "; " + info["version_reason"]
     license_analysis["license_determination_reason"] = determination
 
     return {
