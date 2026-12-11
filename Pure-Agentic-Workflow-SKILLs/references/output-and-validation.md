@@ -1,44 +1,87 @@
-# Native Output and Validation
+# Output, Validation and Delivery
 
-## Preserve the output contract
+## Input preservation
 
-Deliver the existing exported workbook with its original worksheet names, configured column order, labels and unresolved values. Do not translate or relabel the native schema, add decorative colors/merged cells, or replace it with a condensed custom report unless requested. Additional explanation belongs in a separate artifact or message.
+For spreadsheet input, read the actual data region and hyperlink targets; do not assume a presentation title is the header row. Standard fields are `name, version, github_url, package_manager, serial_number`. Keep all as text, including empty versions and leading-zero identifiers. The source locator field accepts registries, repositories, downloads and purls. Retain rows with missing evidence and distinguish repeated rows by original position.
 
-The standard fields include original input, actual source/version, concluded license, semicolon display, evidence link, risk, copyright, processor status and determination reason. `serial_number` and `package_manager` remain traceable to input. Ecosystem metadata is retained where the exporter already provides it.
+When the user supplies a particular input/output template or a fixed column arrangement, preserve it exactly. Do not add unrequested columns or sheets. Use the following established contract when no different template is supplied.
 
-## License and risk
+## Standard workbook
 
-- Use `get_concluded_license` and the selected version's current field precedence. It normally prefers `license_file_license`, then `readme_license`, then `license_type` under its validity checks.
-- Preserve the original SPDX expression in `concluded_license`.
-- Use the existing `concluded_license_semicolon` formatter to flatten AND items, remove grouping parentheses and deduplicate complete display items. Keep OR/WITH content within an item. Preserve the `AND Others` hint without manufacturing a separate risk item.
-- Calculate risk from the same deduplicated items with `license_risk.yaml`. Within an OR item use the existing lower-known-risk rule; preserve configured unknown handling. Separate entries with semicolons, including repeated risk labels for distinct license items.
-- Keep `Unreachable`, `Unknown` and `Unlicensed` according to processor/exporter semantics. These are audit outcomes, not license grants.
+Create a real `.xlsx` with one results worksheet named `分析结果`. Use these columns in this order:
 
-## Copyright
+```text
+serial_number
+package_manager
+input_url
+repo_url
+component_name
+input_version
+resolved_version
+used_default_branch
+concluded_license
+concluded_license_semicolon
+license_files
+risk_level
+copyright_notice
+license_type
+license_analysis
+has_license_conflict
+readme_license
+license_file_license
+status
+license_determination_reason
+license_text
+error
+```
 
-Use existing LLM extraction from the selected package/version evidence. Keep nonempty notices unchanged by the final blank-fill stage. After complete output assembly, final blank notices use:
+Use existing names and meanings. `repo_url` is the adopted project/registry source and need not be GitHub. `component_name` is the actual audited identity; the original name stays in `license_analysis.input_name`. `input_url` and `input_version` preserve submitted values. Record URL/purl-bound effective version separately in `license_analysis`. `resolved_version` describes only the actual audited release/ref, with commit details in the analysis record. `used_default_branch` also marks registry default-version adoption for compatibility.
+
+`license_type` is the package's primary declaration/conclusion. `license_file_license` and `readme_license` preserve applicable source-specific findings; leave absent findings blank. `concluded_license` is the full supported expression, including applicable bundled terms and the explicit compatibility hint if needed. Use the same expression/item list for its display and risk fields.
+
+`license_files` contains the selected evidence/presentation link, with multiple genuinely applicable evidence links on separate lines only when necessary. Preserve raw archive/POM/internal paths in `license_analysis`. An unverified Maven presentation link is explicitly marked there and in the reason. `license_text` contains retrieved relevant text within available tool/quotation limits; an empty cell never means that full terms were read. Keep source references for omitted content.
+
+Serialize `license_analysis` as readable JSON in one text cell. Include original name/row, effective identity, actual release/ref/build, source URLs with relevant evidence and outcomes, license relationships, original declarations, copyright provenance and generated status, visited fallback stages and decision reasons. For Conda preserve raw `metadata_licenses`, matching build declarations, manifest/hash checks and copyright source states within this JSON; for HF preserve raw card labels, repository type, commit and paths. If an explicitly supplied template has extra ecosystem columns, fill those without changing its structure.
+
+Use `status=success` when a scoped audit completed, `status=error` for blocking retrieval/processing failures, and `status=skipped` for unsupported/undetermined cases. A successful readable audit may still conclude `Unlicensed`; partial ambiguous evidence remains `Unknown` with its limitation explained. A copyright-only error leaves a confirmed license result successful and is recorded as a supplement limitation. Do not suppress unresolved records.
+
+`license_determination_reason` explains source choice, version/default adoption, conflicts, rejected candidates, copyright supplementation and any generated notice. `error` records actual failures, without overwriting successful fields.
+
+## Final copyright fill
+
+After all rows, links, expressions, risk and fields have been assembled, inspect every `copyright_notice` for null, empty or whitespace-only content. Fill only those cells with:
 
 ```text
 Copyright <input_name> Original author and authors
 ```
 
-Earlier processors may already provide another generic notice, such as `Copyright (c) <year> <component_name> original author and authors`. Do not present either form as an extracted owner statement. Missing publication dates must not silently become an invented historical year.
+Substitute the original submitted name exactly. If that field was empty, keep it empty in this substitution and record missing input-name provenance; do not silently infer a holder. Mark generated status and its reason within `license_analysis` and `license_determination_reason`. Do not add a new copyright-status column to the standard workbook. Preserve every nonempty actual notice and its original content. No current year, channel name or maintainer is invented.
 
-Conda may preserve API license text while separately reading package copyright evidence. Its `conda_copyright_sources` states describe readable sources, not successful copyright extraction. The HF and Conda `metadata_licenses` columns have different source-specific meanings; do not conflate them with concluded SPDX expressions.
+## File mechanics
 
-## Verify the actual workbook
+Use the available spreadsheet/file library to write the workbook directly. No audit application's exporter is needed. Use plain black text, no colored fills, and no merged cells. Keep identifiers, versions and source text in string cells; write source values beginning with `=`, `+`, `-` or `@` as literal text rather than executable formulas. Keep line breaks and full URLs.
 
-1. Reopen the generated native workbook. Verify readable sheets, output row count, input order and source mapping.
-2. Compare identifiers as strings, including leading zeros, and compare original input URLs/purls and requested versions.
-3. Check resolved version and determination reason for defaults or mismatches. The boolean `used_default_branch` alone does not prove a matching release.
-4. Inspect final license, display and risk alignment, evidence URL, copyright and unresolved outcomes. Keep unresolved rows in delivery and report their count.
-5. Confirm an error in a supplementary field did not replace a known license, version or link. An attractive webpage does not establish artifact scope.
-6. Verify delivery using the actual attachment, worker state, API `email_sent`, or SMTP result. Report SMTP acceptance accurately without claiming confirmed inbox receipt.
+Do not silently truncate a long evidence record to fit a cell. If a cell exceeds Excel's limits, keep a meaningful bounded excerpt and a reference to a task-owned UTF-8 evidence file, and deliver that file with the workbook when required to preserve the record. Do not add a sidecar merely for decoration or substitute it for the requested workbook.
 
-## When application changes are separately requested
+When a retrieval or quotation limit prevents including requested text, state the limitation and provide the direct source link plus useful search terms. Keep the evidence distinction between having retrieved, having read, and having reproduced a source.
 
-Use the target revision's documented isolated regression approach. Check both CLI and API dispatch and actual Excel export, not only mocked result dictionaries. Include success and missing-evidence paths, network/model errors, identity/version/build/hash mismatches, bounded purl retries, poorer candidate retention, and source-specific protections.
+## Verify the actual exported file
 
-For copyright changes, read fixture archives and run the original copyright function while mocking the external model transport. A fixed mocked copyright return value alone does not prove that actual text reaches extraction. Keep expected failures, skips and deselections separate from passed tests. Production reruns require their own task scope; offline tests do not authorize them.
+Reopen the saved workbook with a reader independent of its in-memory write objects. Check:
 
-Testing, reviewing and explaining an existing audit never authorize opportunistic changes to prompts, risk definitions, regex extraction, download paths, version fallbacks, or unrelated features.
+1. Worksheet and column order, including the semicolon column immediately after the full expression.
+2. The complete row count, original order, duplicates, original name/URL/version mapping, and literal leading-zero identifiers.
+3. Every adopted release/default against the source record; no historical request silently represented by a current-page license.
+4. Actual package scope for every final license, and the URL/version/build applicability of the returned link.
+5. One risk entry per deduplicated selected license item, no display parentheses, intact WITH exceptions and `AND Others`, and the original raw expression retained.
+6. No empty copyright cells after the final pass; nonempty notices unchanged; generated notices visibly recorded as generated in existing fields.
+7. Successful license decisions unaffected by failed supplementary copyright or link probes.
+8. No accidental formulas, corrupt cells, unexplained truncation or missing evidence sidecars.
+
+Review unresolved/error counts and a sample from every source/fallback path actually used. A filename or a write-tool success message alone does not verify the exported artifact. Check the behavioral scenarios in [validation cases](validation-cases.json) when changing this workflow; fixture review does not establish live registry/network coverage.
+
+## Delivery
+
+Return the verified workbook with a usable attachment or file link, the record count, unresolved count, and material version/evidence limitations. Keep any requested explanatory summary separate from the raw workbook.
+
+Send email only when the user has authorized it and the recipient is established. Use the available mail tool with the verified file as attachment; do not assume a particular provider, SMTP account, server, recipient or installed companion. If no sending tool is available, deliver the file and report that email was unavailable. Check existing send state before retrying an interrupted send. A mail service's acceptance supports an accepted/sent state; it does not prove inbox receipt. A delivery retry reuses the existing workbook and does not restart the audit.

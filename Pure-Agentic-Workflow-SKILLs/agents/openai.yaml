@@ -1,4 +1,4 @@
 interface:
-  display_name: "LicenseDetector Audit Workflow"
-  short_description: "Coordinate component audits through native result delivery"
-  default_prompt: "Use $licensedetector-audit-workflow to audit the supplied component list with LicenseDetector and deliver its native Excel results."
+  display_name: "Pure Agentic License Audit"
+  short_description: "Audit licenses and copyright directly from source evidence"
+  default_prompt: "Use $licensedetector-audit-workflow to directly audit the supplied components, verify source evidence, calculate license risk, and deliver the Excel results."

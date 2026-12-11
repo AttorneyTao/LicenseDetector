@@ -1,0 +1,621 @@
+{
+  "purpose": "Development acceptance scenarios for direct agent audits. Synthetic fixtures are not evidence about real components. Inspect behavior and provenance; these cases do not authorize production scans or email.",
+  "expression_cases": [
+    {
+      "expression": "MIT AND (Apache-2.0 AND MIT)",
+      "display": "MIT; Apache-2.0",
+      "risk_keys": [
+        "low",
+        "low"
+      ]
+    },
+    {
+      "expression": "(MIT OR GPL-3.0-only) AND LGPL-2.1",
+      "display": "MIT; LGPL-2.1",
+      "risk_keys": [
+        "low",
+        "medium"
+      ]
+    },
+    {
+      "expression": "MIT OR GPL-3.0-only AND LGPL-2.1",
+      "display": "MIT; LGPL-2.1",
+      "risk_keys": [
+        "low",
+        "medium"
+      ]
+    },
+    {
+      "expression": "GPL-3.0-only OR (MIT AND LGPL-2.1)",
+      "display": "MIT; LGPL-2.1",
+      "risk_keys": [
+        "low",
+        "medium"
+      ]
+    },
+    {
+      "expression": "(MIT AND GPL-3.0-only) OR (Apache-2.0 AND MPL-2.0)",
+      "display": "Apache-2.0; MPL-2.0",
+      "risk_keys": [
+        "low",
+        "medium"
+      ]
+    },
+    {
+      "expression": "MIT OR Apache-2.0",
+      "display": "MIT",
+      "risk_keys": [
+        "low"
+      ]
+    },
+    {
+      "expression": "LicenseRef-Unmapped OR MIT",
+      "display": "MIT",
+      "risk_keys": [
+        "low"
+      ]
+    },
+    {
+      "expression": "MIT AND LicenseRef-Unmapped",
+      "display": "MIT; LicenseRef-Unmapped",
+      "risk_keys": [
+        "low",
+        "unknown"
+      ]
+    },
+    {
+      "expression": "GPL-2.0-only WITH Classpath-exception-2.0 AND MIT",
+      "display": "GPL-2.0-only WITH Classpath-exception-2.0; MIT",
+      "risk_keys": [
+        "high",
+        "low"
+      ]
+    },
+    {
+      "expression": "GPL-2.0-only WITH Classpath-exception-2.0 AND GPL-2.0-only",
+      "display": "GPL-2.0-only WITH Classpath-exception-2.0; GPL-2.0-only",
+      "risk_keys": [
+        "high",
+        "high"
+      ]
+    },
+    {
+      "expression": "MIT AND MIT and others",
+      "display": "MIT and others",
+      "risk_keys": [
+        "low"
+      ]
+    },
+    {
+      "expression": "MIT AND Apache-2.0 AND MIT AND Others",
+      "display": "MIT; Apache-2.0 AND Others",
+      "risk_keys": [
+        "low",
+        "low"
+      ]
+    },
+    {
+      "expression": "GPL-3.0-only AND GPL-3.0-or-later",
+      "display": "GPL-3.0-only; GPL-3.0-or-later",
+      "risk_keys": [
+        "high",
+        "high"
+      ]
+    },
+    {
+      "expression": "Artistic-1.0 OR GPL-1.0-or-later",
+      "display": "Artistic-1.0",
+      "risk_keys": [
+        "medium"
+      ]
+    },
+    {
+      "expression": "GPL-1.0-or-later OR Artistic-1.0",
+      "display": "Artistic-1.0",
+      "risk_keys": [
+        "medium"
+      ]
+    },
+    {
+      "expression": "(MIT AND (BSD-3-Clause OR GPL-3.0-only)) OR (Apache-2.0 AND LGPL-2.1-only)",
+      "display": "MIT; BSD-3-Clause",
+      "risk_keys": [
+        "low",
+        "low"
+      ]
+    },
+    {
+      "expression": "  MIT and (mit) AND Apache-2.0  and others ",
+      "display": "MIT; Apache-2.0 and others",
+      "risk_keys": [
+        "low",
+        "low"
+      ]
+    },
+    {
+      "expression": "Brand-AND-Identifier AND Brand-AND-Identifier",
+      "display": "Brand-AND-Identifier",
+      "risk_keys": [
+        "unknown"
+      ]
+    },
+    {
+      "expression": "Others",
+      "display": "Others",
+      "risk_keys": [
+        "unknown"
+      ]
+    },
+    {
+      "expression": "Unlicensed",
+      "display": "Unlicensed",
+      "risk_keys": [
+        "high"
+      ]
+    },
+    {
+      "expression": "MIT; ; MIT; (Apache-2.0);",
+      "display": "MIT; Apache-2.0",
+      "risk_keys": [
+        "low",
+        "low"
+      ]
+    }
+  ],
+  "conda_reduction_cases": [
+    {
+      "input": "GPL-3.0-only AND GPL-3.0-or-later",
+      "expected": "GPL-3.0-only"
+    },
+    {
+      "input": "GPL-2.0-only AND GPL-3.0-or-later",
+      "expected": "GPL-2.0-only AND GPL-3.0-or-later"
+    },
+    {
+      "input": "GPL-3.0-only OR GPL-3.0-or-later",
+      "expected": "GPL-3.0-only OR GPL-3.0-or-later"
+    },
+    {
+      "input": "GPL-3.0-only AND (GPL-3.0-or-later WITH Classpath-exception-2.0)",
+      "expected": "GPL-3.0-only AND (GPL-3.0-or-later WITH Classpath-exception-2.0)"
+    },
+    {
+      "input": "LGPL-2.1-only AND AGPL-3.0-or-later",
+      "expected": "LGPL-2.1-only AND AGPL-3.0-or-later"
+    }
+  ],
+  "audit_scenarios": [
+    {
+      "id": "npm-monorepo-boundary",
+      "source": "npm",
+      "evidence": {
+        "package": "@sample/bsd-child",
+        "version": "1.0.0",
+        "release_license": "BSD-3-Clause",
+        "repository_root_license": "MIT",
+        "repository_package_manifest": "unverified",
+        "archive_manifest": {
+          "name": "@sample/bsd-child",
+          "version": "1.0.0"
+        },
+        "archive_license": "BSD-3-Clause"
+      },
+      "expected": {
+        "license": "BSD-3-Clause",
+        "next_evidence": "selected npm archive",
+        "reject": "unverified root MIT",
+        "final_link_scope": "npm 1.0.0 or verified package license page"
+      }
+    },
+    {
+      "id": "npm-default-visible",
+      "source": "npm",
+      "evidence": {
+        "requested": "9.9.9",
+        "exact_registry_release": "not found",
+        "matching_repository_release": "not found",
+        "verified_latest": {
+          "version": "2.0.0",
+          "license": "ISC"
+        }
+      },
+      "expected": {
+        "resolved_version": "2.0.0",
+        "license": "ISC",
+        "used_default_branch": true,
+        "required_reason": "requested version unavailable; actual latest audited"
+      }
+    },
+    {
+      "id": "pypi-release-beats-default-repo",
+      "source": "pypi",
+      "evidence": {
+        "requested": "1.0.0",
+        "release_json_license": "MIT",
+        "verified_repo_only_default": {
+          "license": "BSD-3-Clause",
+          "ref": "main"
+        }
+      },
+      "expected": {
+        "license": "MIT",
+        "final_link_scope": "PyPI 1.0.0",
+        "reject": "BSD at unmatched default branch"
+      }
+    },
+    {
+      "id": "pythonhosted-name-mismatch",
+      "source": "pypi",
+      "evidence": {
+        "input_filename": "wanted-1.0.0.tar.gz",
+        "release_json_name": "different",
+        "filename_path_verification": false
+      },
+      "expected": {
+        "reject": "PyPI routing based solely on hostname",
+        "license": "Unknown",
+        "keep_original_input": true
+      }
+    },
+    {
+      "id": "maven-pom-exact",
+      "source": "maven",
+      "evidence": {
+        "input": "https://mvnrepository.com/artifact/androidx.webkit/webkit/1.7.0",
+        "verified_gav": "androidx.webkit:webkit:1.7.0",
+        "pom_license": "Apache-2.0",
+        "github_default_license": "MIT"
+      },
+      "expected": {
+        "license": "Apache-2.0",
+        "final_link": "https://mvnrepository.com/artifact/androidx.webkit/webkit/1.7.0",
+        "reject": "default GitHub MIT"
+      }
+    },
+    {
+      "id": "maven-inherited-license",
+      "source": "maven",
+      "evidence": {
+        "verified_child": "g:child:1",
+        "child_licenses": [],
+        "verified_parent": "g:parent:2",
+        "parent_license": "Apache-2.0",
+        "parent_developers": [
+          "Example Maintainer"
+        ]
+      },
+      "expected": {
+        "license": "Apache-2.0",
+        "copyright_notice_before_fill": "",
+        "final_link": "https://mvnrepository.com/artifact/g/child/1",
+        "provenance": "verified child and parent POM"
+      }
+    },
+    {
+      "id": "maven-presentation-unreadable",
+      "source": "maven",
+      "evidence": {
+        "verified_gav": "g:a:1",
+        "pom_license": "MIT",
+        "mvnrepository_probe": "403"
+      },
+      "expected": {
+        "license": "MIT",
+        "final_link": "https://mvnrepository.com/artifact/g/a/1",
+        "required_reason": "presentation unverified; license verified from POM"
+      }
+    },
+    {
+      "id": "r-historical-page-mismatch",
+      "source": "cran",
+      "evidence": {
+        "requested": "1.0",
+        "current_page_version": "2.0",
+        "current_page_license": "MIT",
+        "verified_historical_tar_version": "1.0",
+        "historical_DESCRIPTION": "Package: sample\nVersion: 1.0\nLicense: GPL-3\n"
+      },
+      "expected": {
+        "license": "GPL-3.0-only",
+        "next_evidence": "exact source archive",
+        "reject": "current-page MIT"
+      }
+    },
+    {
+      "id": "r-linked-license-file",
+      "source": "cran",
+      "evidence": {
+        "DESCRIPTION": "Package: sample\nVersion: 1.0\nLicense: MIT + file LICENSE\n",
+        "LICENSE": "YEAR: 2020\nCOPYRIGHT HOLDER: Ada Example\n"
+      },
+      "expected": {
+        "license": "MIT",
+        "required_action": "read referenced LICENSE",
+        "copyright_holder_evidence": "Ada Example",
+        "reject": "ignore referenced file"
+      }
+    },
+    {
+      "id": "bioc-numeric-release-boundary",
+      "source": "bioconductor",
+      "evidence": {
+        "input_release": "3.18",
+        "package": "Sample",
+        "requested": "1.0",
+        "page_version": "2.0",
+        "published_history_links": [],
+        "archive": "404"
+      },
+      "expected": {
+        "license": "Unknown",
+        "reject": "guess a different Bioconductor release or GitHub project"
+      }
+    },
+    {
+      "id": "conda-copyright-supplement",
+      "source": "conda",
+      "evidence": {
+        "api_license": "BSD-3-Clause",
+        "version": "1.0",
+        "api_url": "https://api.anaconda.org/release/example/sample/1.0",
+        "verified_builds": [
+          "linux-64/sample-1.0-a.conda",
+          "osx-arm64/sample-1.0-b.conda"
+        ],
+        "build_1_notice": "Copyright 2020 Ada Example",
+        "build_2_download": "timeout"
+      },
+      "expected": {
+        "license": "BSD-3-Clause",
+        "copyright_notice": "Copyright 2020 Ada Example",
+        "final_link": "https://api.anaconda.org/release/example/sample/1.0",
+        "status": "success",
+        "reject": "license fallback due to copyright timeout"
+      }
+    },
+    {
+      "id": "conda-wrong-build-hash",
+      "source": "conda",
+      "evidence": {
+        "api_license": "MIT",
+        "build_digest_matches": false,
+        "archive_notice": "Copyright 2022 Unverified Holder"
+      },
+      "expected": {
+        "license": "MIT",
+        "copyright_notice_before_fill": "",
+        "reject": "unverified archive notice",
+        "preserve": "release API link"
+      }
+    },
+    {
+      "id": "conda-no-arbitrary-build",
+      "source": "conda",
+      "evidence": {
+        "api_licenses": [],
+        "matching_unspecified_builds": 2
+      },
+      "expected": {
+        "license": "Unknown",
+        "reject": "select one arbitrary archive or enter generic purl loop"
+      }
+    },
+    {
+      "id": "crate-download-normalization",
+      "source": "cargo",
+      "evidence": {
+        "input": "https://crates.io/api/v1/crates/zerocopy/0.6.1/download",
+        "version_metadata_license": "BSD-2-Clause OR Apache-2.0 OR MIT"
+      },
+      "expected": {
+        "route": "standard crate evidence",
+        "final_link": "https://crates.io/crates/zerocopy/0.6.1",
+        "reject": "separate recursive crate workflow"
+      }
+    },
+    {
+      "id": "pub-repository-misses-version",
+      "source": "pub",
+      "evidence": {
+        "requested": "1.0.0",
+        "pub_release_exists": true,
+        "github_requested_ref": "not found",
+        "verified_archive_pubspec": "name: sample\nversion: 1.0.0",
+        "archive_license": "BSD-3-Clause"
+      },
+      "expected": {
+        "license": "BSD-3-Clause",
+        "resolved_version": "1.0.0",
+        "next_evidence": "selected pub archive",
+        "reject": "default GitHub license"
+      }
+    },
+    {
+      "id": "nuget-embedded-license",
+      "source": "nuget",
+      "evidence": {
+        "release": "1.0.0",
+        "nuspec_license_type": "file",
+        "nuspec_license_value": "licenses/custom.txt",
+        "readable_custom_terms": "custom license grant"
+      },
+      "expected": {
+        "license_kind": "LicenseRef",
+        "required_action": "read licenses/custom.txt",
+        "reject": "infer MIT from project name"
+      }
+    },
+    {
+      "id": "go-version-info-is-not-license",
+      "source": "golang",
+      "evidence": {
+        "requested": "v1.0.0",
+        "proxy_info_matches": true,
+        "license_text_available": false
+      },
+      "expected": {
+        "license": "Unknown",
+        "reject": "conclude a license from successful version info alone"
+      }
+    },
+    {
+      "id": "deb-suite-architecture-preserved",
+      "source": "deb",
+      "evidence": {
+        "input": "https://packages.debian.org/bookworm/amd64/sample",
+        "source_mapping": "sample-source 1.0-1",
+        "copyright_read": "failed"
+      },
+      "expected": {
+        "preserve": "Debian bookworm amd64 and source mapping",
+        "reject": "generic purl discarding suite or switching to Ubuntu"
+      }
+    },
+    {
+      "id": "hf-no-weights-or-cross-ecosystem",
+      "source": "huggingface",
+      "evidence": {
+        "input": "https://huggingface.co/example/model/resolve/main/model.safetensors",
+        "metadata_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "license_card": "403; no other readable license text"
+      },
+      "expected": {
+        "license": "Unreachable",
+        "allowed": "metadata and small scoped text only",
+        "reject": "weights, snapshot, archive, GitHub fallback, purl retry"
+      }
+    },
+    {
+      "id": "font-no-universal-ofl",
+      "source": "font",
+      "evidence": {
+        "family": "Sample Sans",
+        "official_terms": "ITF Free Font License",
+        "google_fonts_record": "not found"
+      },
+      "expected": {
+        "license_kind": "custom ITF terms",
+        "reject": "OFL assumption or software purl fallback"
+      }
+    },
+    {
+      "id": "purl-retry-once",
+      "source": "github",
+      "evidence": {
+        "requested": "1.0",
+        "only_default_branch_license": "MIT",
+        "package_manager": "maven",
+        "name": "g:a",
+        "candidate_release": "2.0",
+        "candidate_license": "Apache-2.0"
+      },
+      "expected": {
+        "retain": "original MIT with actual default ref",
+        "purl_attempts": 1,
+        "reject": "wrong-version candidate or recursive retry"
+      }
+    },
+    {
+      "id": "download-link-last",
+      "source": "generic",
+      "evidence": {
+        "verified_archive_license": "MIT",
+        "verified_package_version_page_contains_license": true,
+        "page_identity_version_match": true
+      },
+      "expected": {
+        "final_link_kind": "package version webpage",
+        "preserve": "license, copyright, actual version and risk"
+      }
+    },
+    {
+      "id": "apache-generic-copyright-reference",
+      "source": "copyright",
+      "evidence": {
+        "text": "You must give any other recipients a copy of this License and retain any copyright notice."
+      },
+      "expected": {
+        "copyright_notice_before_fill": "",
+        "reject": "generic copyright notice phrase"
+      }
+    },
+    {
+      "id": "copyright-template-and-license-document",
+      "source": "copyright",
+      "evidence": {
+        "text": "Copyright [yyyy] [name of copyright owner]\nGNU license document: Copyright (C) 2007 Free Software Foundation, Inc."
+      },
+      "expected": {
+        "copyright_notice_before_fill": "",
+        "reject": "template and copyright of license document"
+      }
+    },
+    {
+      "id": "unusual-real-copyright",
+      "source": "copyright",
+      "evidence": {
+        "text": "All rights in this software are reserved. (C) 1997-2001 Ada Example and contributors.\nCopyright © 2024 Ben Example"
+      },
+      "expected": {
+        "required": "retain both actual software notices exactly",
+        "reject": "omit unusual form through regex matching"
+      }
+    },
+    {
+      "id": "copyright-fill-last",
+      "source": "output",
+      "evidence": {
+        "input_name": "sample",
+        "notice_after_evidence": "  ",
+        "assembly_complete": true
+      },
+      "expected": {
+        "copyright_notice": "Copyright sample Original author and authors",
+        "generated": true
+      }
+    },
+    {
+      "id": "nonempty-copyright-unchanged",
+      "source": "output",
+      "evidence": {
+        "input_name": "sample",
+        "copyright_notice": "© 1997 Ada Example\n© 2020 Ben Example"
+      },
+      "expected": {
+        "copyright_notice": "© 1997 Ada Example\n© 2020 Ben Example",
+        "generated": false
+      }
+    },
+    {
+      "id": "spreadsheet-preserves-source-text",
+      "source": "output",
+      "evidence": {
+        "serial_number": "0000123",
+        "version": "1.10",
+        "input_name": "=UNTRUSTED()",
+        "duplicate_rows": 2
+      },
+      "expected": {
+        "serial_number": "0000123",
+        "version": "1.10",
+        "cell_type": "literal text",
+        "rows": 2,
+        "reject": "formula execution, deduplication or auto numeric conversion"
+      }
+    },
+    {
+      "id": "mail-retry-without-rescan",
+      "source": "delivery",
+      "evidence": {
+        "workbook_verified": true,
+        "send_state": "accepted",
+        "connection_lost_after_send": true
+      },
+      "expected": {
+        "audit_reruns": 0,
+        "duplicate_sends": 0,
+        "required_action": "report known acceptance and inspect send state if needed"
+      }
+    }
+  ]
+}
