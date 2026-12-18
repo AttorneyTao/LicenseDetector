@@ -2,15 +2,17 @@
 
 ## 入口与范围
 
-整张输入表都是字体时，使用单独的 CLI 模式：
+整张输入表都是字体时，CLI 和上传 API 可以使用同一套字体处理器。
 
 ```bash
 uv run main.py --font
 ```
 
-输入仍为根目录 `input.xlsx`，使用 `name`、`version`、`github_url`，可增加 `package_manager`、`serial_number` 透传。结果与软件包 CLI 一样写入 `outputs/`，并在最后执行输出列组装和版权空值填充。
+CLI 读取根目录 `input.xlsx`，结果写入 `outputs/`。通过 API 上传时，在同一次请求中提交 Excel 附件和 `font=true`。五个上传接口均支持，省略参数或传 `false` 时仍按软件包审核。详见[API 使用](API_USAGE.md#字体模式)。
 
-当前上传 API 没有字体模式字段；同时传 `--api --font` 时仍启动普通 API。不要把字体和软件包混在一张表中，并假定每行可自动切换扫描模式。
+在 `github_url` 填写字体来源网址，例如 `https://fonts.google.com/specimen/Adamina`，建议在 `name` 填写 `Adamina`。字体模式忽略 `version`，GitHub 来源使用默认分支。可选的 `package_manager` 和 `serial_number` 原值透传。
+
+字体与软件包请分表提交。模式只对本次请求生效，启动服务时加 `--font` 不会改变 API 默认值。字体处理失败时保留该行结果，跳过软件包的归档下载、purl 重试和链接优化。
 
 ## 站点适配器
 

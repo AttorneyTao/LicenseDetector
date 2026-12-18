@@ -85,7 +85,7 @@ curl --fail-with-body -X POST http://127.0.0.1:8000/api/v1/analyze \
 uv run main.py --font
 ```
 
-用于整张输入表都是字体的场景。当前 API 上传端点没有字体模式参数，`--api --font` 也不会将 API 切换为字体模式。详见[字体模式](FONT_SCANNING.md)。
+整张输入表都是字体时，CLI 使用 `--font`，API 在上传 Excel 时加上 `-F 'font=true'`。无需修改服务启动命令，省略参数时仍按软件包审核。详见[字体模式](FONT_SCANNING.md)。
 
 ## 检查结果和排障
 

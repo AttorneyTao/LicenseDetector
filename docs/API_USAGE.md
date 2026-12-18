@@ -4,7 +4,7 @@
 
 从根目录执行 `uv run main.py --api --host 127.0.0.1 --port 8000`。未指定 host 时默认监听 `0.0.0.0`；`/` 跳转到 `/static/index.html`，自动生成文档在 `/docs` 和 `/redoc`。
 
-批量接口接受 `multipart/form-data` 的 Excel 附件，不是 JSON 组件数组。首行字段为 `name, version, github_url, package_manager, serial_number`，具体必填与透传规则见[输入与输出](INPUT_OUTPUT.md)。当前上传接口没有字体模式开关。
+批量接口通过 `multipart/form-data` 的 `file` 字段接收 Excel 附件。建议表头为 `name, version, github_url, package_manager, serial_number`，仅 `github_url` 必填。详见[输入与输出](INPUT_OUTPUT.md)。
 
 应用没有内置用户认证和持久化作业队列。请求中执行审核，进程重启、连接中断和超时不能按后台持久任务的语义处理。公网部署需由现有网关控制访问；详见[部署与运维](DEPLOYMENT.md)。
 
@@ -16,13 +16,33 @@
 | GET | `/health` | 无 | API 存活 JSON |
 | GET | `/api/v1/logs/live` | 无 | 全局日志 SSE，持续连接 |
 | POST | `/api/v1/detect-license` | JSON：`text`、可选 `source_url` | 文本许可识别 JSON |
-| POST | `/api/v1/analyze` | `file`、`email` 及可选邮件参数 | 等待处理并发送邮件后返回 JSON |
-| POST | `/api/v1/analyze-and-download` | `file` | 等待处理后返回 Excel 附件 |
-| POST | `/api/v1/analyze-stream` | `file` | 文本日志流，不导出最终 Excel |
-| POST | `/api/v1/analyze-stream-email` | `file`、`email` 及可选邮件参数 | 文本日志流，完成后发送邮件 |
-| POST | `/api/v1/analyze-stream-download` | `file` | 当前实现等待完成后返回 Excel 附件，不在响应中混合日志 |
+| POST | `/api/v1/analyze` | `file`、`email`，可选 `font` 和邮件参数 | 等待处理并发送邮件后返回 JSON |
+| POST | `/api/v1/analyze-and-download` | `file`，可选 `font` | 等待处理后返回 Excel 附件 |
+| POST | `/api/v1/analyze-stream` | `file`，可选 `font` | 文本日志流，不导出最终 Excel |
+| POST | `/api/v1/analyze-stream-email` | `file`、`email`，可选 `font` 和邮件参数 | 文本日志流，完成后发送邮件 |
+| POST | `/api/v1/analyze-stream-download` | `file`，可选 `font` | 当前实现等待完成后返回 Excel 附件，不在响应中混合日志 |
 
 前端由 FastAPI 静态目录提供；应用端点及实现见 [`api.py`](../api.py)。
+
+## 字体模式
+
+以上五个 Excel 上传接口都接受可选的布尔表单字段 `font`。每次请求独立选择模式，接口路径和响应类型保持不变。
+
+- 传 `font=true` 时，整张表使用与 CLI `--font` 相同的字体处理器。将字体来源网址填在 `github_url`，建议填写 `name`。字体流程忽略 `version`，按原值透传 `package_manager` 和 `serial_number`。
+- 省略 `font` 或传 `font=false` 时，整张表按原软件包流程审核。无法解析的布尔值会返回 HTTP 422。
+- 字体与软件包请分批提交。`font` 放在 multipart 表单中，无需新增 Excel 列，也无需调整服务启动命令。
+
+```bash
+# 字体审核并直接下载 Excel
+curl --fail-with-body http://127.0.0.1:8000/api/v1/analyze-and-download \
+  -F 'file=@input.xlsx' -F 'font=true' --output fonts-result.xlsx
+
+# 字体审核并查看进度，结束后发送邮件
+curl --fail-with-body --no-buffer http://127.0.0.1:8000/api/v1/analyze-stream-email \
+  -F 'file=@input.xlsx' -F 'font=true' -F 'email=recipient@example.com'
+```
+
+使用 Python requests 时，在下方下载示例的 `files=...` 参数旁增加 `data={"font": "true"}`。字体来源和处理规则见[字体扫描](FONT_SCANNING.md)。
 
 ## 直接下载
 
@@ -61,6 +81,7 @@ with open('result.xlsx', 'wb') as target:
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `file` | 是 | Excel 附件 |
+| `font` | 否 | 整表按字体审核，默认 `false` |
 | `email` | 是 | 收件邮箱，代码仅做基本 `@` 校验 |
 | `smtp_server` | 否 | 覆盖环境中的 SMTP 地址 |
 | `smtp_port` | 否 | 覆盖环境中的 SMTP 端口 |

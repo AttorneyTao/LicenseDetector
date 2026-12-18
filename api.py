@@ -13,7 +13,7 @@ import uuid
 import json
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, AsyncGenerator
+from typing import Annotated, Optional, AsyncGenerator
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse, RedirectResponse
@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # Import existing modules
 from core.github_utils import GitHubAPI, process_github_repository
+from core.font_utils import process_font_entry
 from core.config import MAX_CONCURRENCY, RESULT_COLUMNS_ORDER
 from core.utils import get_concluded_license, extract_thirdparty_dirs_column, analyze_license_content_async, get_output_risk_levels, format_concluded_license_semicolon, fill_blank_copyright_notices, read_input_excel, get_input_metadata, INPUT_METADATA_FIELDS
 from core.logging_utils import setup_logging
@@ -313,6 +314,9 @@ async def live_logs():
     )
 
 
+FontMode = Annotated[bool, Form(description="设为 true 时整张表按字体审核，默认按软件包审核。")]
+
+
 @app.post("/api/v1/analyze")
 async def analyze_licenses(
     file: UploadFile = File(...),
@@ -320,12 +324,14 @@ async def analyze_licenses(
     smtp_server: Optional[str] = Form(None),
     smtp_port: Optional[int] = Form(None),
     email_subject: Optional[str] = Form(None),
+    font: FontMode = False,
 ):
     """
     分析许可证信息并发送结果到邮箱
 
     Args:
         file: 上传的Excel文件 (input.xlsx)
+        font: 整张表按字体审核（默认 false，按软件包审核）
         email: 接收结果的邮箱地址
         smtp_server: SMTP服务器地址（可选，使用环境变量）
         smtp_port: SMTP端口（可选，使用环境变量）
@@ -378,8 +384,8 @@ async def analyze_licenses(
         api = await get_github_api()
 
         # 处理仓库
-        logger.info("开始处理仓库...")
-        results = await _process_repositories(api, df)
+        logger.info("开始处理字体..." if font else "开始处理仓库...")
+        results = await _process_repositories(api, df, font=font)
 
         # 生成输出
         logger.info("生成输出文件...")
@@ -454,13 +460,15 @@ async def analyze_licenses(
 
 @app.post("/api/v1/analyze-and-download")
 async def analyze_and_download(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    font: FontMode = False,
 ):
     """
     分析许可证信息并返回Excel文件（不发送邮件）
     
     Args:
         file: 上传的Excel文件 (input.xlsx)
+        font: 整张表按字体审核（默认 false，按软件包审核）
         
     Returns:
         输出Excel文件
@@ -505,8 +513,8 @@ async def analyze_and_download(
         api = await get_github_api()
 
         # 处理仓库
-        logger.info("开始处理仓库...")
-        results = await _process_repositories(api, df)
+        logger.info("开始处理字体..." if font else "开始处理仓库...")
+        results = await _process_repositories(api, df, font=font)
 
         # 生成输出
         logger.info("生成输出文件...")
@@ -563,13 +571,15 @@ async def analyze_and_download(
 
 @app.post("/api/v1/analyze-stream")
 async def analyze_with_stream(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    font: FontMode = False,
 ):
     """
     分析许可证信息并流式返回日志（错误、警告和进度条）
     
     Args:
         file: 上传的Excel文件 (input.xlsx)
+        font: 整张表按字体审核（默认 false，按软件包审核）
         
     Returns:
         流式日志响应
@@ -633,11 +643,11 @@ async def analyze_with_stream(
                 yield "[INFO] GitHub API 客户端已初始化\n"
 
                 # 处理仓库（带流式日志）
-                yield "[INFO] 开始处理仓库...\n"
+                yield "[INFO] 开始处理字体...\n" if font else "[INFO] 开始处理仓库...\n"
 
                 # 创建一个任务来处理仓库
                 process_task = asyncio.create_task(
-                    _process_repositories(api, df, log_queue)
+                    _process_repositories(api, df, log_queue, font=font)
                 )
 
                 # 实时读取日志队列
@@ -701,12 +711,14 @@ async def analyze_with_stream_and_email(
     smtp_server: Optional[str] = Form(None),
     smtp_port: Optional[int] = Form(None),
     email_subject: Optional[str] = Form(None),
+    font: FontMode = False,
 ):
     """
     分析许可证信息，流式返回日志，完成后发送邮件
 
     Args:
         file: 上传的Excel文件 (input.xlsx)
+        font: 整张表按字体审核（默认 false，按软件包审核）
         email: 接收结果的邮箱地址
         smtp_server: SMTP服务器地址（可选）
         smtp_port: SMTP端口（可选）
@@ -780,11 +792,11 @@ async def analyze_with_stream_and_email(
                 yield "[INFO] GitHub API 客户端已初始化\n"
 
                 # 处理仓库（带流式日志）
-                yield "[INFO] 开始处理仓库...\n"
+                yield "[INFO] 开始处理字体...\n" if font else "[INFO] 开始处理仓库...\n"
 
                 # 创建一个任务来处理仓库
                 process_task = asyncio.create_task(
-                    _process_repositories(api, df, log_queue)
+                    _process_repositories(api, df, log_queue, font=font)
                 )
 
                 # 实时读取日志队列
@@ -880,13 +892,15 @@ async def analyze_with_stream_and_email(
 
 @app.post("/api/v1/analyze-stream-download")
 async def analyze_with_stream_and_download(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    font: FontMode = False,
 ):
     """
     分析许可证信息，流式返回日志，完成后返回Excel文件
     
     Args:
         file: 上传的Excel文件 (input.xlsx)
+        font: 整张表按字体审核（默认 false，按软件包审核）
         
     Returns:
         先流式输出日志，然后返回Excel文件
@@ -939,8 +953,8 @@ async def analyze_with_stream_and_download(
             api = await get_github_api()
             
             # 处理仓库
-            logger.info("开始处理仓库...")
-            results = await _process_repositories(api, df, log_queue)
+            logger.info("开始处理字体..." if font else "开始处理仓库...")
+            results = await _process_repositories(api, df, log_queue, font=font)
             
             # 生成输出
             logger.info("生成输出文件...")
@@ -994,8 +1008,8 @@ async def analyze_with_stream_and_download(
 
 
 
-async def _process_repositories(api, df, log_queue=None):
-    """Process all repositories with concurrency control"""
+async def _process_repositories(api, df, log_queue=None, *, font: bool = False):
+    """按请求选择字体或软件包流程，共用并发限制和进度统计。"""
     from core.github_utils import resolve_input_ref
     import re
     
@@ -1016,8 +1030,29 @@ async def _process_repositories(api, df, log_queue=None):
                 pass
         logger.info(msg)
     
-    async def process_single(row, index, allow_purl_fallback=True):
+    async def finish_row(row, index, *, update_progress=True):
         nonlocal completed_count
+        if index in results:
+            results[index].update(get_input_metadata(row))
+        if update_progress:
+            async with lock:
+                completed_count += 1
+                await log_progress()
+
+    async def process_font(row, index):
+        # 与 CLI --font 共用站点分发，失败时也不进入软件包的归档或 purl 回退。
+        async with sem:
+            name, url = row.get("name"), row.get("github_url")
+            try:
+                results[index] = await process_font_entry(api, name, row.get("version"), url)
+            except Exception as e:
+                logger.exception("[FONT] 处理失败 %s: %s", url, e)
+                results[index] = {
+                    "input_name": name, "input_url": url, "status": "error", "error": str(e),
+                }
+            await finish_row(row, index)
+
+    async def process_single(row, index, allow_purl_fallback=True):
         async with sem if allow_purl_fallback else nullcontext():
             name = None
             is_hf_pkg = is_huggingface_url(row.get("github_url"))
@@ -1224,15 +1259,12 @@ async def _process_repositories(api, df, log_queue=None):
                         results[index] = await prefer_license_webpage(row, results[index], link_context)
                         results[index]["input_url"] = row.get("github_url")
                         results[index]["input_name"] = name
-                    results[index].update(get_input_metadata(row))
-                # 每个原始输入行只更新一次进度；重试沿用已占用的并发槽位。
-                if allow_purl_fallback:
-                    async with lock:
-                        completed_count += 1
-                        await log_progress()
+                # purl 重试沿用原始输入行的进度和并发槽位。
+                await finish_row(row, index, update_progress=allow_purl_fallback)
     
     # Process all rows
-    tasks = [process_single(row, idx) for idx, row in df.iterrows()]
+    worker = process_font if font else process_single
+    tasks = [worker(row, idx) for idx, row in df.iterrows()]
     await asyncio.gather(*tasks)
     
     # Return ordered results

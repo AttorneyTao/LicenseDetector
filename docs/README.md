@@ -13,7 +13,7 @@
 | 使用 Docker 配置并了解当前限制 | [DOCKER.md](DOCKER.md) |
 | 开发、回归测试和真实联网验证 | [TESTING.md](TESTING.md) |
 | 了解 crates.io 特有输入及版本规则 | [CRATE_IO_INTEGRATION.md](CRATE_IO_INTEGRATION.md) |
-| 使用字体 CLI 和站点适配器 | [FONT_SCANNING.md](FONT_SCANNING.md) |
+| 使用字体 CLI、上传 API 和站点适配器 | [FONT_SCANNING.md](FONT_SCANNING.md) |
 | 审核 HF 模型/数据集并限制权重下载 | [HUGGINGFACE.md](HUGGINGFACE.md) |
 | 查看近期功能变更 | [CHANGES.md](CHANGES.md) |
 

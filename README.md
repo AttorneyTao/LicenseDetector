@@ -51,6 +51,8 @@ curl --fail-with-body -X POST http://127.0.0.1:8000/api/v1/analyze-and-download 
   -F 'file=@input.xlsx' --output result.xlsx
 ```
 
+整张表审核字体时，在上述上传请求中加上 `-F 'font=true'`，等同于本地 `--font`。省略该参数会按软件包审核。
+
 CLI 将结果保存为 `outputs/output_YYYY-MM-DD_HH-MM-SS.xlsx` 和 `outputs/output_latest.xlsx`，工作表名为“分析结果”。API 下载接口直接返回附件，邮件接口向请求中指定的邮箱发送结果。临时 CSV 仅用于保留中间结果，当前没有自动恢复批次的入口。
 
 ## 支持的来源
@@ -70,7 +72,7 @@ CLI 将结果保存为 `outputs/output_YYYY-MM-DD_HH-MM-SS.xlsx` 和 `outputs/ou
 | Conda | anaconda.org、api.anaconda.org、conda.anaconda.org 的包/版本/构建链接 |
 | Hugging Face | 模型及 datasets 仓库、tree/blob/resolve 链接；只读取元数据与许可文本，不下载权重 |
 | 直接发布包 | 支持后缀的归档下载链接，当前置流程未取得许可时读取包内文件 |
-| 字体 | GitHub、Google Fonts、Fontshare、猫啃网及其他可抓取来源，使用 `--font` |
+| 字体 | GitHub、Google Fonts、Fontshare、猫啃网及其他可抓取来源，CLI 用 `--font`，上传 API 用 `font=true` |
 
 具体识别形式和失败处理以[审核流程](docs/AUDIT_FLOW.md)为准。通用下载域名、同名项目或 monorepo 根许可证不能单独证明某个文件的许可适用性。
 
@@ -101,7 +103,7 @@ CLI 将结果保存为 `outputs/output_YYYY-MM-DD_HH-MM-SS.xlsx` 和 `outputs/ou
 | [Docker](docs/DOCKER.md) | Compose 用法、构建前检查及当前限制 |
 | [测试与开发](docs/TESTING.md) | 代码结构、离线回归、真实联网验证边界 |
 | [crates.io](docs/CRATE_IO_INTEGRATION.md) | 下载链接归一与标准 crate 流程 |
-| [字体模式](docs/FONT_SCANNING.md) | 字体站点适配、CLI 范围和联网抽样 |
+| [字体模式](docs/FONT_SCANNING.md) | 字体站点适配、CLI 与 API 用法和联网抽样 |
 | [Hugging Face](docs/HUGGINGFACE.md) | 模型/数据集、版本固定及禁止权重下载 |
 | [变更记录](docs/CHANGES.md) | 有代码/提交依据的近期变更 |
 
