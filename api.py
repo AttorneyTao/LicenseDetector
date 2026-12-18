@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.github_utils import GitHubAPI, process_github_repository
 from core.font_utils import process_font_entry
 from core.config import MAX_CONCURRENCY, RESULT_COLUMNS_ORDER
-from core.utils import get_concluded_license, extract_thirdparty_dirs_column, analyze_license_content_async, get_output_risk_levels, format_concluded_license_semicolon, fill_blank_copyright_notices, read_input_excel, get_input_metadata, INPUT_METADATA_FIELDS
+from core.utils import append_others, get_concluded_license, extract_thirdparty_dirs_column, analyze_license_content_async, get_output_risk_levels, format_concluded_license_semicolon, fill_blank_copyright_notices, read_input_excel, get_input_metadata, INPUT_METADATA_FIELDS
 from core.logging_utils import setup_logging
 from core.purl_fallback import retry_with_purl
 from core.license_links import prefer_license_webpage
@@ -1299,16 +1299,8 @@ def _generate_output(results):
         tp_col = row.get("thirdparty_dirs")
         return isinstance(tp_col, str) and tp_col.strip() != ""
     
-    def _append_others(expr: str) -> str:
-        expr = (expr or "").strip()
-        if not expr:
-            return "Others"
-        if not expr.endswith(" AND Others"):
-            return f"{expr} AND Others"
-        return expr
-    
     output_df["concluded_license"] = output_df.apply(
-        lambda r: _append_others(r.get("concluded_license"))
+        lambda r: append_others(r.get("concluded_license"), r.get("license_analysis"))
         if _has_thirdparty(r) else r.get("concluded_license"),
         axis=1
     )

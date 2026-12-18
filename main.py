@@ -41,7 +41,7 @@ from core.purl_fallback import retry_with_purl
 from core.license_links import prefer_license_webpage
 from core.github_utils import GitHubAPI
 from core.config import LLM_CONFIG, SCORE_THRESHOLD, MAX_CONCURRENCY, RESULT_COLUMNS_ORDER
-from core.utils import get_concluded_license, extract_thirdparty_dirs_column, get_output_risk_levels, format_concluded_license_semicolon, fill_blank_copyright_notices, read_input_excel, get_input_metadata, INPUT_METADATA_FIELDS
+from core.utils import append_others, get_concluded_license, extract_thirdparty_dirs_column, get_output_risk_levels, format_concluded_license_semicolon, fill_blank_copyright_notices, read_input_excel, get_input_metadata, INPUT_METADATA_FIELDS
 from core.go_utils import  get_github_url_from_pkggo, build_versioned_pkggo_license_url
 from core.npm_utils import is_npm_package_url, process_npm_repository
 from core.crate_utils import parse_crates_io_reference, process_crate_repository
@@ -570,16 +570,8 @@ async def main_async(font_mode: bool = False):
             tp_col = row.get("thirdparty_dirs")
             return isinstance(tp_col, str) and tp_col.strip() != ""
 
-        def _append_others(expr: str) -> str:
-            expr = (expr or "").strip()
-            if not expr:
-                return "Others"
-            if not expr.endswith(" AND Others"):
-                return f"{expr} AND Others"
-            return expr
-
         output_df["concluded_license"] = output_df.apply(
-            lambda r: _append_others(r.get("concluded_license"))
+            lambda r: append_others(r.get("concluded_license"), r.get("license_analysis"))
             if _has_thirdparty(r) else r.get("concluded_license"),
             axis=1
         )

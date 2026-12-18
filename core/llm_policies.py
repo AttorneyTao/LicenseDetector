@@ -108,6 +108,26 @@ def _version(response: str, context: Context) -> str | None:
     return _canonical({"resolved_version": chosen, "used_default_branch": flag})
 
 
+def project_license_paths(response: str, context: Context) -> list[str] | None:
+    """Validate both fresh and cached GitHub multi-file selections."""
+    value = _json_object(response) if isinstance(response, str) else None
+    if not value or _confidence(value.get("confidence")) < 0.8:
+        return None
+    paths = value.get("primary_license_paths")
+    candidates = context.get("candidates", ())
+    if (value.get("license_relationship") != context.get("relationship")
+            or not isinstance(paths, list) or not 1 <= len(paths) <= context.get("max_files", 0)
+            or not all(isinstance(p, str) and p in candidates for p in paths)
+            or len(set(paths)) != len(paths)):
+        return None
+    return paths
+
+
+def _project_selection(response: str, context: Context) -> str | None:
+    paths = project_license_paths(response, context)
+    return _canonical(paths) if paths else None
+
+
 def _selected_path(field: str) -> Validator:
     def validate(response: str, context: Context) -> str | None:
         value = _json_object(response)
@@ -156,6 +176,7 @@ POLICIES: dict[str, TaskPolicy] = {
     "crate_version": TaskPolicy(1, 24 * 60 * 60, _version),
     "npm_version": TaskPolicy(1, 24 * 60 * 60, _version),
     "github_version": TaskPolicy(1, 24 * 60 * 60, _version),
+    "github_project_license_selector": TaskPolicy(1, WEEK, _project_selection),
     "license_selector": TaskPolicy(1, WEEK, _selected_path("primary_license_path")),
     "font_license_selector": TaskPolicy(1, WEEK, _selected_path("primary_license_path")),
     "component_license_locator": TaskPolicy(1, WEEK, _selected_path("license_directory")),

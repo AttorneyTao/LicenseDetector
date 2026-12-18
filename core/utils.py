@@ -1108,6 +1108,19 @@ def _output_license_items(concluded_license: Optional[str]) -> tuple[List[str], 
     return items, marker
 
 
+def append_others(expr: str, analysis) -> str:
+    """Keep a verified project choice together when appending the third-party marker."""
+    expr = (expr or "").strip()
+    if not expr:
+        return "Others"
+    if expr.endswith(" AND Others"):
+        return expr
+    if (isinstance(analysis, dict) and analysis.get("license_file_evidence")
+            and analysis.get("spdx_expression") == expr and " OR " in expr):
+        expr = f"({expr})"
+    return f"{expr} AND Others"
+
+
 def format_concluded_license_semicolon(concluded_license: Optional[str]) -> Optional[str]:
     """展示无括号的去重分号项目，并保留 AND Others 提示。"""
     if concluded_license is None or (isinstance(concluded_license, float) and pd.isna(concluded_license)):

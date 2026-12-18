@@ -21,6 +21,8 @@ from core.npm_utils import is_npm_package_url, process_npm_repository
 from core.pypi_utils import process_pypi_repository, resolve_pythonhosted_reference
 from core.utils import analyze_license_content, construct_copyright_notice, find_license_files, find_readme, find_top_level_thirdparty_dirs, is_sha_version, analyze_license_content_async, construct_copyright_notice_async, find_license_files_detailed, prepare_license_text, is_purl, parse_purl, purl_to_url, is_blank_value
 from core.nuget_utils import process_nuget_packages, check_if_nuget_package_exists
+from core.github_license import FileEvidence, project_declaration, select_project_files, verified_project_analysis
+from core.utils import licenses_disagree
 from core.llm_service import complete_sync, complete_async
 import platform
 from openai import AsyncOpenAI
@@ -1399,7 +1401,7 @@ async def process_github_repository(
 ) -> Dict[str, Any]:
     """
     Processes a GitHub repository to extract license information.
-    Only analyzes README if all other methods fail to find license info.
+    Check project README declarations against same-version license files.
     """
     substep_logger = logging.getLogger('substep')
     url_logger = logging.getLogger('url')
@@ -1543,6 +1545,8 @@ async def process_github_repository(
                     "status": "error",
                     "license_determination_reason": reason
                 }
+        if not font_mode and is_blank_value(name):
+            name = None
         component_name = repo_info.get("name", repo)
         substep_logger.info(f"Retrieved component name: {component_name}")
 
@@ -1583,11 +1587,9 @@ async def process_github_repository(
                     license_url = license_info.get("_links", {}).get("html") or license_info.get("download_url", "")
                     repo_license_content = license_content
                     license_file_analysis = await analyze_license_content_async(license_content, license_url)
-                    # Return early only for root-level URLs WITHOUT a component name.
-                    # With a name we must fall through to Step 9.5, which may locate a
-                    # subdir license governing this specific component (monorepos); with
-                    # a sub_path the subdir-specific license likewise takes priority.
-                    if license_file_analysis and license_file_analysis.get("licenses") and not sub_path and not name:
+                    # Software must also check the README when the input omits a name.
+                    # Keep the existing font fast path independent of project licensing.
+                    if font_mode and license_file_analysis and license_file_analysis.get("licenses") and not sub_path and not name:
                         determination_reason = f"License determined via GitHub API and LLM analysis"
                         copyright_notice = await construct_copyright_notice_async(
                             await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
@@ -1618,7 +1620,14 @@ async def process_github_repository(
         substep_logger.info("Step 6/15: Searching for license in repository tree")
         url_logger.info("Searching in tree for license and thirdparty info")
 
-        tree_response = await api.get_tree(owner, repo, resolved_version)
+        have_repo_evidence = bool(license_file_analysis and license_file_analysis.get("licenses") and not sub_path)
+        try:
+            tree_response = await api.get_tree(owner, repo, resolved_version)
+        except Exception as exc:
+            if not have_repo_evidence or font_mode:
+                raise
+            substep_logger.warning("Tree unavailable, retaining GitHub license evidence: %s", exc)
+            tree_response = {}
         tree = tree_response.get("tree", []) if isinstance(tree_response, dict) else []
         substep_logger.info(f"Retrieved tree with {len(tree)} items")
 
@@ -1650,7 +1659,12 @@ async def process_github_repository(
         readme_license_analysis = None  # 初始化为None
         if readme_path:
             substep_logger.info(f"Found README at: {readme_path}")
-            readme_content = await api.get_file_content(owner, repo, readme_path, resolved_version)
+            try:
+                readme_content = await api.get_file_content(owner, repo, readme_path, resolved_version)
+            except Exception as exc:
+                if not have_repo_evidence or font_mode:
+                    raise
+                substep_logger.warning("README unavailable, retaining GitHub license evidence: %s", exc)
             if readme_content:
                 substep_logger.info("Analyzing README content for license information")
                 # 解码Base64编码的内容（如果需要的话）
@@ -1698,6 +1712,7 @@ async def process_github_repository(
             # 后续 Step 9.5 命中组件目录时会重新收窄
             thirdparty_dirs = find_top_level_thirdparty_dirs(tree)
 
+        chosen_dir = None
         # Step 9.5: For root-level URLs with a known component name, locate the subdir
         # whose license governs THIS component. Repos organize per-component licenses in
         # arbitrary ways (packages/<name>, packages/@scope/<name>, libs/<name>, ...), so we
@@ -1722,7 +1737,6 @@ async def process_github_repository(
                     {"directory": d, "filenames": [f["filename"] for f in files]}
                     for d, files in dir_to_files.items()
                 ]
-                chosen_dir = None
                 if USE_LLM:
                     chosen_dir = await locate_component_license_dir(
                         name, version, candidate_dirs, font_mode=font_mode
@@ -1760,50 +1774,88 @@ async def process_github_repository(
                 else:
                     substep_logger.info("Step 9.5: No subdir matched this component; using root/repo-level license")
 
-        # Step 10: Get license content for copyright analysis with intelligent selection
+        # Step 10: Only the README for this exact component may join license files.
         substep_logger.info("Step 10/15: Getting license content for copyright analysis")
         license_content = None
-        license_file_analysis_result = None
-        selected_license_file = None
-        
-        if license_files_detailed:
-            # 使用LLM选择主要的license文件
-            selected_license_file = await select_primary_license_file(license_files_detailed, font_mode=font_mode)
-            
-            if selected_license_file:
-                substep_logger.info(f"Selected primary license file: {selected_license_file['path']}")
-                license_content = await api.get_file_content(owner, repo, selected_license_file['path'], resolved_version)
-                if license_content:
-                    # Step 5 已分析同一版本、同一文件的相同正文时复用结果；
-                    # 内容、文件身份或首次分析任一不匹配时仍重新分析。
-                    same_repo_license = (
-                        license_info
-                        and isinstance(license_file_analysis, dict)
-                        and license_file_analysis.get("licenses")
-                        and license_content == repo_license_content
-                        and (
-                            license_info.get("path") == selected_license_file["path"]
-                            or license_url == selected_license_file["url"]
-                        )
-                    )
-                    if same_repo_license:
-                        license_file_analysis_result = dict(license_file_analysis)
-                        license_file_analysis_result["source_url"] = selected_license_file["url"]
+        readme_expression = (readme_license_analysis or {}).get("spdx_expression") or None
+        scope = (chosen_dir or sub_path or "").rstrip("/")
+        same_scope = (not font_mode and readme_path and readme_path.rpartition("/")[0] == scope)
+        declaration = project_declaration(readme_license_analysis) if same_scope else None
+        # Before the README check, unnamed root inputs returned the API file directly.
+        # Preserve that evidence when the README gives no project-level alternatives.
+        keep_api_file = have_repo_evidence and not name and not declaration
+        if license_files_detailed and not keep_api_file:
+            selected_files = []
+            if declaration and USE_LLM:
+                selected_files = await select_project_files(
+                    license_files_detailed, scope, declaration, readme_license_analysis,
+                    PROMPTS["github_project_license_selector"],
+                )
+            if not selected_files and not (declaration and have_repo_evidence and not scope):
+                primary = await select_primary_license_file(license_files_detailed, font_mode=font_mode)
+                selected_files = [primary] if primary else []
+
+            evidence = []
+            for selected in selected_files:
+                path = selected["path"]
+                substep_logger.info("Selected primary license file: %s", path)
+                url = selected["url"] or f"{repo_url}/blob/{resolved_version}/{path}"
+                try:
+                    content = await api.get_file_content(owner, repo, path, resolved_version)
+                    if not content:
+                        continue
+                    # Reuse Step 5 only for identical text from the very same file.
+                    if (license_info and license_file_analysis.get("licenses")
+                            and content == repo_license_content
+                            and (license_info.get("path") == path or license_url == url)):
+                        analysis = dict(license_file_analysis, source_url=url)
                         substep_logger.info("Reused Step 5 analysis of the same LICENSE file")
                     else:
-                        license_file_analysis_result = await analyze_license_content_async(
-                            license_content, selected_license_file["url"]
-                        )
-                        
-            if license_file_analysis_result is not None and "thirdparty_dirs" not in license_file_analysis_result:
-                license_file_analysis_result["thirdparty_dirs"] = thirdparty_dirs
-            # 只要分析有结果，直接返回
-            if license_file_analysis_result and license_file_analysis_result.get("licenses"):
-                selected_dir = (selected_license_file.get('directory') if selected_license_file else '') or sub_path or 'root'
-                determination_reason = f"Found license files in {selected_dir}, selected primary: {selected_license_file['filename'] if selected_license_file else ''}"
+                        analysis = await analyze_license_content_async(content, url)
+                    if analysis and analysis.get("licenses"):
+                        evidence.append(FileEvidence(path, url, content, analysis))
+                except Exception as exc:
+                    if not declaration:
+                        raise
+                    substep_logger.warning("Could not verify license file %s: %s", path, exc)
+
+            if evidence:
+                primary = evidence[0]
+                if declaration:
+                    # Prefer the existing project file if the other evidence is partial.
+                    api_path = license_info.get("path") if have_repo_evidence and not scope else None
+                    primary = next((item for item in evidence if item.path == api_path), None)
+                    if not primary:
+                        primary = next((item for item in evidence if item.expression in declaration.terms), evidence[0])
+                license_content = primary.content
+                expression = primary.expression
+                evidence_url = primary.url
+                analysis = dict(primary.analysis, thirdparty_dirs=thirdparty_dirs)
+                selected_dir, _, filename = primary.path.rpartition("/")
+                determination_reason = f"Found license files in {selected_dir or sub_path or 'root'}, selected primary: {filename}"
+                conflict = bool(same_scope and licenses_disagree(readme_expression, expression))
+
+                if declaration:
+                    verified = verified_project_analysis(
+                        declaration, readme_license_analysis, readme_url, readme_content, evidence
+                    )
+                    if verified:
+                        analysis = dict(verified, thirdparty_dirs=thirdparty_dirs)
+                        expression = declaration.expression
+                        evidence_url = analysis["source_url"]
+                        license_content = "\n\n".join(item.content for item in evidence)
+                        paths = ", ".join(item.path for item in evidence)
+                        determination_reason = f"README declares {expression}. Verified at {resolved_version} against {paths}."
+                        conflict = False
+                    elif expression != declaration.expression:
+                        conflict = True
+                        determination_reason += f". Incomplete or conflicting evidence for README declaration: {readme_expression}"
+                elif conflict:
+                    determination_reason += f". Conflicting README declaration: {readme_expression}"
+
                 copyright_notice = await construct_copyright_notice_async(
                     await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                    None, license_content
+                    None, primary.content
                 )
                 return {
                     "input_url": input_url,
@@ -1812,12 +1864,12 @@ async def process_github_repository(
                     "resolved_version": resolved_version,
                     "used_default_branch": used_default_branch,
                     "component_name": component_name,
-                    "license_files": selected_license_file['url'] if selected_license_file else '',  # 返回选中的主要license文件URL
-                    "license_analysis": license_file_analysis_result,
-                    "license_type": license_file_analysis_result.get("spdx_expression") or (license_file_analysis_result["licenses"][0] if license_file_analysis_result and license_file_analysis_result["licenses"] else None),
-                    "has_license_conflict": False,
-                    "readme_license": readme_license_analysis.get("spdx_expression") if readme_license_analysis is not None and readme_license_analysis.get("spdx_expression") else None,
-                    "license_file_license": license_file_analysis_result.get("spdx_expression") or (license_file_analysis_result["licenses"][0] if license_file_analysis_result and license_file_analysis_result["licenses"] else None),
+                    "license_files": evidence_url,
+                    "license_analysis": analysis,
+                    "license_type": expression,
+                    "has_license_conflict": conflict,
+                    "readme_license": readme_expression,
+                    "license_file_license": expression,
                     "copyright_notice": copyright_notice,
                     "license_text": prepare_license_text(license_content),
                     "status": "success",
@@ -1845,6 +1897,12 @@ async def process_github_repository(
                 determination_reason = f"License determined via LLM analysis of repo-level LICENSE: {llm_license}"
             else:
                 determination_reason = f"License determined via GitHub API: {resolved_repo_license}"
+            conflict = bool(same_scope and not scope and (
+                licenses_disagree(readme_expression, resolved_repo_license)
+                or (declaration and declaration.expression != resolved_repo_license)
+            ))
+            if conflict:
+                determination_reason += f". Incomplete or conflicting evidence for README declaration: {readme_expression}"
             copyright_notice = await construct_copyright_notice_async(
                 await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
                 None, repo_license_content or license_content
@@ -1859,7 +1917,7 @@ async def process_github_repository(
                 "license_type": resolved_repo_license,
                 "license_files": license_url,
                 "license_analysis": license_file_analysis,
-                "has_license_conflict": False,
+                "has_license_conflict": conflict,
                 "readme_license": readme_license_analysis.get("spdx_expression") if readme_license_analysis is not None and readme_license_analysis.get("spdx_expression") else None,
                 "license_file_license": resolved_repo_license,
                 "copyright_notice": copyright_notice,
