@@ -698,7 +698,7 @@ def construct_copyright_notice(year: str, owner: str, repo: str, ref: str, compo
 async def construct_copyright_notice_async(
     year: str, owner: str, repo: str, ref: str, component_name: str,
     readme_content: Optional[str] = None, license_content: Optional[str] = None,
-    *, defer_default: bool = False,
+    *, defer_default: bool = False, font_mode: bool = False,
 ) -> Optional[str]:
     """
     Constructs a copyright notice for a component asynchronously.
@@ -718,6 +718,7 @@ async def construct_copyright_notice_async(
         readme_content (Optional[str]): README content
         license_content (Optional[str]): License content
         defer_default: Leave missing notices blank until font fallbacks and final export.
+        font_mode: Use the attribution instructions for font files and font pages.
 
     Returns:
         str: Constructed copyright notice
@@ -732,7 +733,8 @@ async def construct_copyright_notice_async(
     llm_logger = logging.getLogger('llm_interaction')
     if combined_content:
         try:
-            prompt = PROMPTS["copyright_analysis"].format(combined_content=combined_content)
+            template = "font_copyright_analysis" if font_mode else "copyright_analysis"
+            prompt = PROMPTS[template].format(combined_content=combined_content)
             llm_logger.info("Copyright Notice Construction Request:")
             llm_logger.info(f"Prompt: {prompt}")
             response = await complete_async("copyright_analysis", prompt, context={"content": combined_content})

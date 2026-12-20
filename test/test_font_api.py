@@ -105,6 +105,7 @@ async def test_upload_modes(monkeypatch, github, endpoint, mode):
 @pytest.mark.asyncio
 async def test_concurrent_google_font_and_package_uploads(monkeypatch, github):
     # Keep both requests in flight until each has entered its own handler.
+    monkeypatch.setattr("core.utils.complete_async", AsyncMock(return_value=NOTICE))
     barrier = asyncio.Barrier(2)
 
     async def listing(path):

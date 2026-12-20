@@ -8,8 +8,8 @@ Font input pipeline.
   Google Fonts 复用 GitHub API client 读 google/fonts 仓库。
 
 核心约束：**绝不把整页 HTML 丢给 LLM**。每个站点适配器先把页面裁剪到「授权/版权/作者」
-相关的小片段（默认上限 _SNIPPET_CHAR_LIMIT 字符），再交给 LLM 归一化；能用规则直接判定
-的（github / google_fonts / fontshare）完全不调 LLM。
+相关的小片段（默认上限 _SNIPPET_CHAR_LIMIT 字符），再交给 LLM 归一化。
+Google Fonts 的许可标识沿用目录与元数据映射，版权单独使用通用 LLM 提取。
 
 每个 handler 返回与软件包流程一致的结果字段（见 RESULT_COLUMNS_ORDER），
 以便复用 main.py 中既有的输出/风险评级/列重排逻辑。
@@ -25,6 +25,7 @@ from urllib.parse import urlparse, unquote
 
 import httpx
 from bs4 import BeautifulSoup
+from .font_copyright import embedded_notice, font_notice, github_fonts, page_fonts
 
 logger = logging.getLogger("font")
 
@@ -136,9 +137,9 @@ async def _fetch_html(url: str) -> Optional[str]:
         return None
 
 
-def _html_to_text(html: str) -> str:
-    """提取正文纯文本（去脚本/样式）。"""
-    soup = BeautifulSoup(html, "html.parser")
+def _html_to_text(html) -> str:
+    """提取正文纯文本（去脚本/样式），允许同一份 DOM 按授权和版权分别取证。"""
+    soup = html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript", "svg"]):
         tag.decompose()
     text = soup.get_text("\n")
@@ -193,6 +194,7 @@ def extract_license_snippet(text: str, char_limit: int = _SNIPPET_CHAR_LIMIT) ->
     return "\n...\n".join(out)
 
 
+# Keep the existing license prompt stable. Its author field is not a verified notice.
 _LLM_PROMPT = """你是字体授权信息抽取助手。下面是从某个字体页面截取的片段（不是完整页面）。
 请只依据片段内容，判断该字体的授权情况，并输出**严格的 JSON**，不要任何额外文字：
 
@@ -290,16 +292,13 @@ def _gf_github_path(url: str):
     return None
 
 
-def _parse_copyright_from_license(text: str) -> Optional[str]:
-    """Keep attribution lines in the preamble, not definitions in the license body."""
-    lines = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.lower().startswith(("copyright ", "copyright(", "©")):
-            lines.append(line)
-        elif line:
-            break
-    return "\n".join(lines) or None
+def _metadata_notices(metadata):
+    """Decode protobuf string fields, including escaped quotes and repeated faces."""
+    for field in re.finditer(r'^\s*copyright:\s*("(?:[^"\\]|\\.)*")', metadata, re.MULTILINE):
+        try:
+            yield ast.literal_eval(field[1]).strip()
+        except (ValueError, SyntaxError):
+            continue
 
 
 async def process_google_font(api, name, version, url) -> Dict[str, Any]:
@@ -359,12 +358,14 @@ async def process_google_font(api, name, version, url) -> Dict[str, Any]:
                             error=f"{base} 未取得许可证正文或 license 元数据")
     license_type = (_GF_METADATA_LICENSE_MAP.get(meta_license[1], meta_license[1]) if meta_license
                     else _GF_DIR_TO_LICENSE[directory])
-    copyright_notice = _parse_copyright_from_license(license_text)
+    copyright_notice = await font_notice(
+        name, license_text=license_text, metadata=_metadata_notices(metadata)
+    )
+    embedded_source = None
     if not copyright_notice:
-        # METADATA.pb is protobuf text. Preserve escaped quotes and reserved names.
-        field = re.search(r'^\s*copyright:\s*("(?:[^"\\]|\\.)*")', metadata, re.MULTILINE)
-        if field:
-            copyright_notice = ast.literal_eval(field[1]).strip()
+        copyright_notice, embedded_source = await embedded_notice(
+            name, github_fonts("google", "fonts", ref, base, listing)
+        )
 
     evidence = filename if has_file else metadata_file
     result = _make_result(
@@ -376,6 +377,8 @@ async def process_google_font(api, name, version, url) -> Dict[str, Any]:
         source="google_fonts_repo",
     )
     result["license_text"] = prepare_license_text(license_text) if has_file else None
+    if embedded_source:
+        result["license_analysis"]["copyright_source"] = embedded_source
     result["resolved_version"] = ref
     return result
 
@@ -476,24 +479,7 @@ async def process_fontshare_font(name, version, url) -> Dict[str, Any]:
 # 猫啃网适配器（结构化聚合站，定向片段抽取 + 小片段 LLM）
 # ---------------------------------------------------------------------------
 async def process_maoken_font(name, version, url) -> Dict[str, Any]:
-    """猫啃网：截取授权说明片段，必要时用小片段 LLM 归一化。"""
-    html = await _fetch_html(url)
-    if not html:
-        return _make_result(name=name, version=version, url=url,
-                            status="error", error="页面抓取失败", source="maoken")
-    text = _html_to_text(html)
-    snippet = extract_license_snippet(text)
-    extracted = await _llm_extract_license(name, url, snippet)
-    return _make_result(
-        name=name, version=version, url=url,
-        repo_url=url,
-        license_type=extracted.get("license_type"),
-        license_file_license=extracted.get("license_type"),
-        copyright_notice=extracted.get("copyright_notice"),
-        license_files=url,  # 证据URL：实际抽取片段所在的猫啃网页面
-        reason=extracted.get("reason"),
-        source="maoken_snippet_llm",
-    )
+    return await _process_font_page(name, version, url, "maoken_snippet_llm")
 
 
 # ---------------------------------------------------------------------------
@@ -501,26 +487,44 @@ async def process_maoken_font(name, version, url) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 async def process_generic_crawl_llm(name, version, url) -> Dict[str, Any]:
     """通用：抓正文 -> 关键词窗口截取 -> 小片段 LLM 抽取。"""
+    return await _process_font_page(name, version, url, "generic_crawl_llm")
+
+
+async def _process_font_page(name, version, url, source):
     html = await _fetch_html(url)
     if not html:
         return _make_result(name=name, version=version, url=url,
-                            status="error", error="页面抓取失败", source="generic_crawl_llm")
-    text = _html_to_text(html)
+                            status="error", error="页面抓取失败",
+                            source="maoken" if source == "maoken_snippet_llm" else source)
+    soup = BeautifulSoup(html, "html.parser")
+    text = _html_to_text(soup)
     snippet = extract_license_snippet(text)
-    if not snippet.strip():
+    if not snippet.strip() and source == "generic_crawl_llm":
         return _make_result(name=name, version=version, url=url,
-                            status="error", error="正文为空，无法抽取", source="generic_crawl_llm")
+                            status="error", error="正文为空，无法抽取", source=source)
     extracted = await _llm_extract_license(name, url, snippet)
-    return _make_result(
+    # Keep the license input unchanged. Remove page furniture before selecting
+    # either copyright evidence or font downloads, including footer-only links.
+    for tag in soup.select("footer, [role='contentinfo'], #footer, .footer, .site-footer"):
+        tag.decompose()
+    body = extract_license_snippet(_html_to_text(soup))
+    notice = await font_notice(name, webpage=body)
+    embedded_source = None
+    if not notice:
+        notice, embedded_source = await embedded_notice(name, page_fonts(url, soup))
+    result = _make_result(
         name=name, version=version, url=url,
         repo_url=url,
         license_type=extracted.get("license_type"),
         license_file_license=extracted.get("license_type"),
-        copyright_notice=extracted.get("copyright_notice"),
+        copyright_notice=notice,
         license_files=url,  # 证据URL：实际抽取片段所在的来源页面
         reason=extracted.get("reason"),
-        source="generic_crawl_llm",
+        source=source,
     )
+    if embedded_source:
+        result["license_analysis"]["copyright_source"] = embedded_source
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +570,7 @@ async def _github_readme_font_license(api, url: str, name, ref=None) -> Optional
     if not snippet.strip():
         return None
     extracted = await _llm_extract_license(name, url, snippet)
+    extracted["copyright_notice"] = await font_notice(name, readme=snippet)
     if len(parts) > 2:
         extracted["readme_url"] = f"https://github.com/{owner}/{repo}/blob/{ref}/{actual}"
     else:

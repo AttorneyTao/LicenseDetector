@@ -1556,6 +1556,33 @@ async def process_github_repository(
         resolved_version, used_default_branch = await resolve_github_version(api, owner, repo, version, name)
         substep_logger.info(f"Resolved version: {resolved_version} (used_default_branch: {used_default_branch})")
 
+        tree = []
+
+        async def copyright_for(analysis, *, license_text=None, readme=None, directory=""):
+            if not font_mode:
+                return await construct_copyright_notice_async(
+                    await get_github_last_update_time(api, owner, repo, resolved_version),
+                    owner, repo, resolved_version, component_name, readme, license_text
+                )
+            from core.font_copyright import embedded_notice, font_notice, github_fonts, referenced_notice
+
+            notice = await font_notice(name, license_text=license_text, readme=readme)
+            if not notice and tree and name:
+                source = None
+                if kind == Kind.FILE and directory == sub_path:
+                    directory = directory.rpartition("/")[0]
+                    if readme:
+                        candidates = find_license_files_detailed(path_map, directory, license_keywords)
+                        notice, source = await referenced_notice(
+                            api, owner, repo, resolved_version, name, directory, readme, candidates
+                        )
+                if not notice:
+                    links = github_fonts(owner, repo, resolved_version, directory, tree)
+                    notice, source = await embedded_notice(name, links)
+                if source and isinstance(analysis, dict):
+                    analysis["copyright_source"] = source
+            return notice
+
         # Step 5: Try to get license directly from GitHub API
         substep_logger.info("Step 5/15: Checking for license through GitHub API")
         license_info = None
@@ -1592,10 +1619,7 @@ async def process_github_repository(
                     # Keep the existing font fast path independent of project licensing.
                     if font_mode and license_file_analysis and license_file_analysis.get("licenses") and not sub_path and not name:
                         determination_reason = f"License determined via GitHub API and LLM analysis"
-                        copyright_notice = await construct_copyright_notice_async(
-                            await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                            None, license_content
-                        )
+                        copyright_notice = await copyright_for(license_file_analysis, license_text=license_content)
                         return {
                             "input_url": input_url,
                             "repo_url": repo_url,
@@ -1867,10 +1891,7 @@ async def process_github_repository(
                 elif conflict:
                     determination_reason += f". Conflicting README declaration: {readme_expression}"
 
-                copyright_notice = await construct_copyright_notice_async(
-                    await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                    None, primary.content
-                )
+                copyright_notice = await copyright_for(analysis, license_text=primary.content, directory=scope)
                 return {
                     "input_url": input_url,
                     "repo_url": repo_url,
@@ -1917,10 +1938,7 @@ async def process_github_repository(
             ))
             if conflict:
                 determination_reason += f". Incomplete or conflicting evidence for README declaration: {readme_expression}"
-            copyright_notice = await construct_copyright_notice_async(
-                await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                None, repo_license_content or license_content
-            )
+            copyright_notice = await copyright_for(license_file_analysis, license_text=repo_license_content or license_content)
             return {
                 "input_url": input_url,
                 "repo_url": repo_url,
@@ -1977,10 +1995,7 @@ async def process_github_repository(
                         license_file_analysis["thirdparty_dirs"] = thirdparty_dirs
                         
                     if license_file_analysis and license_file_analysis.get("licenses"):
-                        copyright_notice = await construct_copyright_notice_async(
-                            await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                            None, license_content
-                        )
+                        copyright_notice = await copyright_for(license_file_analysis, license_text=license_content)
                         return {
                             "input_url": input_url,
                             "repo_url": repo_url,
@@ -2004,10 +2019,7 @@ async def process_github_repository(
         if readme_license_analysis and readme_license_analysis.get("licenses") and not license_file_analysis:
             determination_reason = f"Found license info in README: {readme_license_analysis['licenses']}"
             readme_url = f"https://github.com/{owner}/{repo}/blob/{resolved_version}/{readme_path}"
-            copyright_notice = await construct_copyright_notice_async(
-                await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-                readme_content, None
-            )
+            copyright_notice = await copyright_for(readme_license_analysis, readme=readme_content, directory=scope)
             return {
                 "input_url": input_url,
                 "repo_url": repo_url,
@@ -2037,10 +2049,7 @@ async def process_github_repository(
             determination_reason = f"Found license info in README: {readme_license_analysis['licenses']}"
         if readme_license_analysis is not None and "thirdparty_dirs" not in readme_license_analysis:
             readme_license_analysis["thirdparty_dirs"] = thirdparty_dirs
-        copyright_notice = await construct_copyright_notice_async(
-            await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-            readme_content, None, defer_default=font_mode
-        )
+        copyright_notice = await copyright_for(readme_license_analysis, readme=readme_content, directory=scope)
         return {
             "input_url": github_url,
             "repo_url": github_url,

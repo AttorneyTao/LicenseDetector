@@ -19,7 +19,17 @@ META = 'license: "OFL"\n  copyright: "Copyright other attribution"'
 FAMILY = "ofl/zillaslabhighlight"
 
 
-def family_client(monkeypatch, files):
+def family_client(monkeypatch, files, notice=NOTICE):
+    async def copyright_model(task, prompt, **kwargs):
+        assert task == "copyright_analysis"
+        content = kwargs["context"]["content"]
+        if notice in content:
+            return notice
+        if 'Copyright A, with Reserved Font Name "Family"' in content:
+            return 'Copyright A, with Reserved Font Name "Family"'
+        return "None"
+
+    monkeypatch.setattr(utils, "complete_async", copyright_model)
     client = AsyncMock()
     client._make_request.return_value = [
         {"name": name, "type": "file"} for name in files if "/" not in name
@@ -37,8 +47,10 @@ def family_client(monkeypatch, files):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["api", "cli"])
-async def test_zilla_workbook_preserves_family_order_and_metadata(mode, monkeypatch, tmp_path):
-    client = family_client(monkeypatch, {"OFL.txt": OFL, "METADATA.pb": META, "article/images-license.txt": "MIT"})
+@pytest.mark.parametrize("notice", [NOTICE, "Copyright 2017, Example Studio,\nwith Reserved Font Name 'Example'.\n© 2018 Second Studio"])
+async def test_zilla_workbook_preserves_family_order_and_metadata(mode, notice, monkeypatch, tmp_path):
+    source = OFL.replace(NOTICE, notice)
+    client = family_client(monkeypatch, {"OFL.txt": source, "METADATA.pb": META, "article/images-license.txt": "MIT"}, notice)
     monkeypatch.setattr(api, "get_github_api", AsyncMock(return_value=client))
     monkeypatch.setattr(main, "initialize_api", AsyncMock(return_value=client))
     monkeypatch.chdir(tmp_path)
@@ -61,8 +73,8 @@ async def test_zilla_workbook_preserves_family_order_and_metadata(mode, monkeypa
     assert result["package_manager"].tolist() == ["cargo"] * 2
     assert result["concluded_license"].tolist() == ["OFL-1.1"] * 2
     assert result["license_files"].tolist() == [urls[1]] * 2
-    assert result["copyright_notice"].tolist() == [NOTICE] * 2
-    assert result["license_text"].tolist() == [OFL] * 2
+    assert result["copyright_notice"].tolist() == [notice] * 2
+    assert result["license_text"].tolist() == [source] * 2
     gh.process_github_repository.assert_not_awaited()
 
 
@@ -180,9 +192,10 @@ def test_readme_scope_does_not_leak_sibling_ci_or_nested_readmes():
 async def test_scoped_custom_font_readme_and_deferred_copyright(monkeypatch, actual):
     client = repo_client(monkeypatch, {"README.md": "Wrong README", "LICENSE": "MIT",
                                        "pkg/README.md": "Free for commercial use"})
-    client._make_request.return_value = {"path": actual, "content": "Free for commercial use"}
+    client._make_request.return_value = {"path": actual, "content": "Free for commercial use\n" + NOTICE}
+    utils.complete_async.side_effect = lambda task, prompt, **kw: NOTICE if NOTICE in kw["context"]["content"] else "None"
     monkeypatch.setattr(font, "_llm_extract_license",
-                        AsyncMock(return_value={"license_type": "Free", "copyright_notice": NOTICE}))
+                        AsyncMock(return_value={"license_type": "Free", "copyright_notice": "Designer"}))
     result = await font.process_font_entry(client, "pkg", None, REPO + "/tree/main/pkg")
     client.get_license.assert_not_awaited()
     client._make_request.assert_awaited_once_with("/repos/example/packages/readme/pkg", params={"ref": "main"})
@@ -192,3 +205,28 @@ async def test_scoped_custom_font_readme_and_deferred_copyright(monkeypatch, act
     else:
         assert result["license_files"] == REPO + "/blob/main/pkg/README.md"
         assert result["copyright_notice"] == NOTICE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link,expected", [
+    ("`SIL_Open_Font_License_1.1.txt`", NOTICE),
+    ("[terms](./SIL_Open_Font_License_1.1.txt)", NOTICE),
+    ("[terms](../SIL_Open_Font_License_1.1.txt)", None),
+    ("[terms](https://wrong.example/SIL_Open_Font_License_1.1.txt)", None),
+    ("No reference to the neighboring license", None),
+])
+async def test_readme_only_supplements_copyright_from_cited_sibling(monkeypatch, link, expected):
+    path = "pkg/SIL_Open_Font_License_1.1.txt"
+    client = repo_client(monkeypatch, {
+        "pkg/README.md": "OFL-1.1 " + link, path: OFL, "SIL_Open_Font_License_1.1.txt": "wrong project"
+    })
+    gh.analyze_license_content_async.return_value = {"licenses": ["OFL-1.1"]}
+    utils.complete_async.side_effect = lambda task, prompt, **kw: NOTICE if NOTICE in kw["context"]["content"] else "None"
+    url = REPO + "/blob/main/pkg/README.md"
+    result = await font.process_font_entry(client, "pkg", None, url)
+    assert result["copyright_notice"] == expected
+    assert result["license_files"] == url and result["license_type"] == "OFL-1.1"
+    expected_reads = ["pkg/README.md"] + ([path] if expected else [])
+    assert [c.args[2] for c in client.get_file_content.await_args_list] == expected_reads
+    if expected:
+        assert result["license_analysis"]["copyright_source"] == REPO + "/blob/main/" + path
