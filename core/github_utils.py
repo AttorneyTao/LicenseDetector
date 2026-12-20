@@ -1566,7 +1566,8 @@ async def process_github_repository(
         # reset `license_content` can still use it for copyright extraction.
         repo_license_content = ""
         try:
-            license_info = await api.get_license(owner, repo, ref=resolved_version)
+            if not (font_mode and sub_path):
+                license_info = await api.get_license(owner, repo, ref=resolved_version)
             if license_info:
                 substep_logger.info("Found license through GitHub API")
                 url_logger.info("Found license through GitHub API")
@@ -1651,9 +1652,9 @@ async def process_github_repository(
 
         # Find and analyze README（在所有情况下都处理README）
         readme_path = find_readme(tree, sub_path)
-        if not readme_path:
+        if sub_path and not readme_path and not font_mode:
             substep_logger.info("No README found in subpath, checking repository root")
-            readme_path = find_readme(tree)
+            readme_path = find_readme(tree, "")
 
         readme_content = None
         readme_license_analysis = None  # 初始化为None
@@ -1692,16 +1693,29 @@ async def process_github_repository(
         substep_logger.info("Step 9/15: Searching for license files")
         path_map = {
             "tree": tree,
-            "resolved_version": resolved_version
+            "resolved_version": resolved_version,
+            # Match font and British license names exactly, never substrings like "ofl".
+            "exact_filenames": {"ofl.txt", "ufl.txt", "licence", "licence.txt", "licence.md"}
+                               if "license" in license_keywords else (),
         }
         license_files_detailed = find_license_files_detailed(path_map, sub_path, license_keywords)
+        if font_mode and sub_path:
+            # Image and example licenses in child folders cannot outrank a family license.
+            direct = [f for f in license_files_detailed if f["directory"] == sub_path]
+            if direct:
+                license_files_detailed = direct
         substep_logger.info(f"Found {len(license_files_detailed)} license files in subpath")
 
         # sub_path 多来自包管理器元数据（如 npm repository.directory），反映的是仓库
         # 当前布局；在解析出的历史版本 ref 下该路径可能不存在（包后来被移动/改名，
         # 如 aws-sdk-js-v3 的 packages/ → packages-internal/）。此时退回按组件名定位，
         # 而不是直接用仓库根 LICENSE。
-        if sub_path and not license_files_detailed and name:
+        # A real directory without a recognized license does not imply a moved package.
+        # Only relocate a software package when the complete tree proves the path absent.
+        if (sub_path and not license_files_detailed and name and not font_mode
+                and tree and not tree_response.get("truncated")
+                and not any(item.get("path") == sub_path or item.get("path", "").startswith(sub_path + "/")
+                            for item in tree)):
             substep_logger.info(
                 f"No license files under sub_path '{sub_path}' at ref {resolved_version}; "
                 f"falling back to component-name dir location"
@@ -1928,7 +1942,7 @@ async def process_github_repository(
 
         # Step 14: Search entire repo
         substep_logger.info("Step 14/15: Searching entire repository for licenses")
-        if not license_files_detailed:
+        if not license_files_detailed and not (font_mode and sub_path):
             license_files_detailed = find_license_files_detailed(path_map, "", license_keywords)
             substep_logger.info(f"Found {len(license_files_detailed)} license files in entire repository")
 
@@ -2025,7 +2039,7 @@ async def process_github_repository(
             readme_license_analysis["thirdparty_dirs"] = thirdparty_dirs
         copyright_notice = await construct_copyright_notice_async(
             await get_github_last_update_time(api, owner, repo, resolved_version), owner, repo, resolved_version, component_name,
-            readme_content, None
+            readme_content, None, defer_default=font_mode
         )
         return {
             "input_url": github_url,
@@ -2036,7 +2050,7 @@ async def process_github_repository(
             "component_name": component_name,
             "license_files": license_files_value,
             "license_analysis": readme_license_analysis,
-            "license_type": readme_license_analysis.get("spdx_expression") if readme_license_analysis is not None else None or (readme_license_analysis["licenses"][0] if readme_license_analysis and readme_license_analysis.get("licenses") else None),
+            "license_type": readme_expression or ((readme_license_analysis or {}).get("licenses") or [None])[0],
             "has_license_conflict": False,
             "readme_license": readme_license_analysis.get("spdx_expression") if readme_license_analysis is not None and readme_license_analysis.get("spdx_expression") else None,
             "license_file_license": readme_license_analysis["licenses"][0] if readme_license_analysis and readme_license_analysis.get("licenses") else None,  # 从README中获取的许可证

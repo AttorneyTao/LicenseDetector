@@ -15,6 +15,7 @@ Font input pipeline.
 以便复用 main.py 中既有的输出/风险评级/列重排逻辑。
 """
 
+import ast
 import re
 import json
 import asyncio
@@ -64,7 +65,7 @@ def classify_font_source(url: str) -> str:
     """根据 URL 域名返回处理类别。"""
     domain = urlparse(str(url)).netloc.lower()
     if domain in GITHUB_DOMAINS:
-        return "github"
+        return "google_fonts" if _gf_github_path(url) else "github"
     if domain in GOOGLE_FONTS_DOMAINS:
         return "google_fonts"
     if domain in FONTSHARE_DOMAINS:
@@ -268,81 +269,115 @@ def _gf_family_slug(url: str) -> str:
     return re.sub(r"[^a-z0-9]", "", family.lower())
 
 
-def _parse_copyright_from_license(text: str) -> Optional[str]:
-    """从 LICENSE/OFL 文本首个 Copyright 行提取版权声明。"""
-    if not text:
+_GF_LICENSE_NAMES = ("OFL.TXT", "UFL.TXT", "LICENSE.TXT", "LICENCE.TXT", "LICENSE", "LICENCE")
+
+
+def _gf_github_path(url: str):
+    """Only explicit google/fonts family directories and their license files."""
+    parsed = urlparse(str(url))
+    parts = parsed.path.strip("/").split("/")
+    if parsed.hostname != "github.com" or len(parts) not in (6, 7):
         return None
-    for line in text.splitlines():
-        if "copyright" in line.lower():
-            return line.strip()
+    owner, repo, kind, ref, directory, family, *file = parts
+    if (owner.lower(), repo.lower()) != ("google", "fonts") or directory not in _GF_LICENSE_DIRS:
+        return None
+    if not all(re.fullmatch(r"[\w.-]+", part) and part not in (".", "..") for part in (ref, family)):
+        return None
+    if kind == "tree" and not file:
+        return ref, directory, family, None
+    if kind == "blob" and file and file[0].upper() in _GF_LICENSE_NAMES:
+        return ref, directory, family, file[0]
     return None
 
 
+def _parse_copyright_from_license(text: str) -> Optional[str]:
+    """Keep attribution lines in the preamble, not definitions in the license body."""
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith(("copyright ", "copyright(", "©")):
+            lines.append(line)
+        elif line:
+            break
+    return "\n".join(lines) or None
+
+
 async def process_google_font(api, name, version, url) -> Dict[str, Any]:
-    """在 google/fonts 的 4 个授权目录中定位 family，按真实 LICENSE 判定授权。"""
-    slug = _gf_family_slug(url)
+    """Resolve an explicit GitHub location or look up a Google Fonts specimen."""
+    from core.utils import prepare_license_text
+
+    location = _gf_github_path(url)
+    if location:
+        ref, directory, slug, requested_file = location
+        directories = [directory]
+    else:
+        ref, slug, requested_file = "main", _gf_family_slug(url), None
+        directories = _GF_LICENSE_DIRS
     if not slug:
         return _make_result(name=name, version=version, url=url,
                             status="error", error="无法从 URL 解析 Google Fonts family")
 
-    found_dir = None
-    files: List[str] = []
-    for d in _GF_LICENSE_DIRS:
+    for directory in directories:
+        base = f"{directory}/{slug}"
+        endpoint = f"/repos/google/fonts/contents/{base}"
         try:
-            listing = await api._make_request(f"/repos/google/fonts/contents/{d}/{slug}")
-            if isinstance(listing, list) and listing:
-                found_dir = d
-                files = [item.get("name", "") for item in listing]
-                break
-        except Exception:
-            continue  # 该目录下无此 family，尝试下一个
-
-    if not found_dir:
+            listing = (await api._make_request(endpoint, params={"ref": ref}) if location
+                       else await api._make_request(endpoint))
+        except Exception as exc:
+            if location and getattr(getattr(exc, "response", None), "status_code", None) != 404:
+                raise
+            continue
+        if isinstance(listing, list) and listing:
+            break
+    else:
         return _make_result(name=name, version=version, url=url,
-                            status="not_found",
-                            error=f"google/fonts 4 个授权目录均未找到 family: {slug}")
+                            status="not_found", error=f"google/fonts 未找到字体目录: {slug} ({ref})")
 
-    base = f"{found_dir}/{slug}"
-    repo_url = f"https://github.com/google/fonts/tree/main/{base}"
-    raw_base = f"https://raw.githubusercontent.com/google/fonts/main/{base}"
+    files = {item["name"].upper(): item["name"] for item in listing
+             if item.get("name") and item.get("type", "file") == "file"}
+    repo_url = f"https://github.com/google/fonts/tree/{ref}/{base}"
+    if requested_file and requested_file not in files.values():
+        return _make_result(name=name, version=version, url=url, repo_url=repo_url,
+                            status="not_found", error=f"未找到指定许可文件: {requested_file}")
+    filename = requested_file or next((files[f] for f in _GF_LICENSE_NAMES if f in files), None)
+    metadata_file = files.get("METADATA.PB")
 
-    # 读取真实 LICENSE 文件确定授权 + 版权
-    # 注意：直接抓 raw 文件，规避 github_utils.get_file_content 的 proxies kwarg 兼容问题
-    license_file_name = next(
-        (f for f in files if f.upper() in ("OFL.TXT", "LICENSE.TXT", "LICENSE", "UFL.TXT")),
-        None,
-    )
-    copyright_notice = None
-    if license_file_name:
-        license_text = await _fetch_html(f"{raw_base}/{license_file_name}")
-        copyright_notice = _parse_copyright_from_license(license_text or "")
+    async def read_file(path):
+        if not path:
+            return ""
+        if location:
+            # The shared GitHub client retries raw downloads via the contents API.
+            return await api.get_file_content("google", "fonts", f"{base}/{path}", ref) or ""
+        return await _fetch_html(f"https://raw.githubusercontent.com/google/fonts/{ref}/{base}/{path}") or ""
 
-    # 读取 METADATA.pb 校验 license 字段 + 兜底 copyright
-    license_type = _GF_DIR_TO_LICENSE.get(found_dir)
-    metadata = await _fetch_html(f"{raw_base}/METADATA.pb")
-    if metadata:
-        m = re.search(r'license:\s*"([^"]+)"', metadata)
-        if m:
-            license_type = _GF_METADATA_LICENSE_MAP.get(m.group(1).strip(), license_type)
-        if not copyright_notice:
-            mc = re.search(r'copyright:\s*"([^"]+)"', metadata)
-            if mc:
-                copyright_notice = mc.group(1).strip()
+    license_text, metadata = await asyncio.gather(read_file(filename), read_file(metadata_file))
+    meta_license = re.search(r'^\s*license:\s*"([^"]+)"', metadata, re.MULTILINE)
+    has_file = bool(license_text.strip())
+    if not has_file and not meta_license:
+        return _make_result(name=name, version=version, url=url, repo_url=repo_url,
+                            status="error" if filename or metadata_file else "skipped",
+                            error=f"{base} 未取得许可证正文或 license 元数据")
+    license_type = (_GF_METADATA_LICENSE_MAP.get(meta_license[1], meta_license[1]) if meta_license
+                    else _GF_DIR_TO_LICENSE[directory])
+    copyright_notice = _parse_copyright_from_license(license_text)
+    if not copyright_notice:
+        # METADATA.pb is protobuf text. Preserve escaped quotes and reserved names.
+        field = re.search(r'^\s*copyright:\s*("(?:[^"\\]|\\.)*")', metadata, re.MULTILINE)
+        if field:
+            copyright_notice = ast.literal_eval(field[1]).strip()
 
-    license_file_url = (
-        f"https://github.com/google/fonts/blob/main/{base}/{license_file_name}"
-        if license_file_name else None
-    )
-    return _make_result(
-        name=name, version=version, url=url,
-        repo_url=repo_url,
-        license_type=license_type,
-        license_file_license=license_type,
+    evidence = filename if has_file else metadata_file
+    result = _make_result(
+        name=name, version=version, url=url, repo_url=repo_url,
+        license_type=license_type, license_file_license=license_type,
         copyright_notice=copyright_notice,
-        license_files=license_file_url,
-        reason=f"命中 google/fonts/{found_dir} 目录，依据真实 {license_file_name or 'METADATA.pb'} 判定",
+        license_files=f"https://github.com/google/fonts/blob/{ref}/{base}/{evidence}",
+        reason=f"依据 google/fonts/{base}/{evidence} 判定",
         source="google_fonts_repo",
     )
+    result["license_text"] = prepare_license_text(license_text) if has_file else None
+    result["resolved_version"] = ref
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -491,15 +526,29 @@ async def process_generic_crawl_llm(name, version, url) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # GitHub README 自定义字体授权兜底
 # ---------------------------------------------------------------------------
-async def _github_readme_font_license(api, url: str, name) -> Optional[Dict[str, Any]]:
+async def _github_readme_font_license(api, url: str, name, ref=None) -> Optional[Dict[str, Any]]:
     """当 GitHub 仓库无标准许可证时，抓取 README 用字体专用提示词抽取自定义授权。"""
     import base64
     parts = urlparse(str(url)).path.strip("/").split("/")
     if len(parts) < 2:
         return None
     owner, repo = parts[0], parts[1]
+    endpoint = f"/repos/{owner}/{repo}/readme"
     try:
-        meta = await api._make_request(f"/repos/{owner}/{repo}/readme")
+        if len(parts) > 2:
+            from core.github_utils import parse_github_url, Kind
+            _, path, kind = parse_github_url(url)
+            if not path or not ref:
+                return None
+            directory = path.rpartition("/")[0] if kind == Kind.FILE else path
+            if directory:
+                endpoint += "/" + directory
+            meta = await api._make_request(endpoint, params={"ref": ref})
+            actual = meta.get("path", "")
+            if actual.rpartition("/")[0] != directory or (kind == Kind.FILE and actual != path):
+                return None
+        else:
+            meta = await api._make_request(endpoint)
     except Exception as e:
         logger.info(f"获取 README 失败 {owner}/{repo}: {type(e).__name__}")
         return None
@@ -517,7 +566,10 @@ async def _github_readme_font_license(api, url: str, name) -> Optional[Dict[str,
     if not snippet.strip():
         return None
     extracted = await _llm_extract_license(name, url, snippet)
-    extracted["readme_url"] = meta.get("html_url") or f"https://github.com/{owner}/{repo}#readme"
+    if len(parts) > 2:
+        extracted["readme_url"] = f"https://github.com/{owner}/{repo}/blob/{ref}/{actual}"
+    else:
+        extracted["readme_url"] = meta.get("html_url") or f"https://github.com/{owner}/{repo}#readme"
     return extracted
 
 
@@ -552,7 +604,7 @@ async def process_font_entry(
             # 兜底：标准 SPDX 分析没识别出授权，但 README 里可能写了自定义字体授权
             # （CJK 免费字体常把「免费商用」等条款写在 README，而非标准 LICENSE 文件）
             if not result.get("license_type") and not result.get("license_file_license"):
-                fb = await _github_readme_font_license(api, url, name)
+                fb = await _github_readme_font_license(api, url, name, result.get("resolved_version"))
                 if fb and fb.get("license_type") and fb.get("license_type") != "未知":
                     result["license_type"] = fb.get("license_type")
                     result["license_file_license"] = fb.get("license_type")

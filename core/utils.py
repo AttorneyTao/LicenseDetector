@@ -103,27 +103,26 @@ def find_matching_version(requested: str, candidates: List[str]) -> Optional[str
     return None
 
 
-def find_readme(tree_items: List[Dict], sub_path: str = "") -> Optional[str]:
+def find_readme(tree_items: List[Dict], sub_path: Optional[str] = None) -> Optional[str]:
     """
     Finds README file in the repository tree.
 
     This function:
     - Searches for common README file patterns
-    - Checks both specified subpath and root
+    - Restricts an explicit scope to that directory or file
     - Handles different README naming conventions
     - Supports case-insensitive matching
 
     Args:
         tree_items (List[Dict]): Repository tree structure
-        sub_path (str): Subpath to search in
-            Default: "" (search in root)
+        sub_path: "" searches the root. None keeps recursive archive lookup.
 
     Returns:
         Optional[str]: Path to README file if found, None otherwise
             Example: "docs/README.md"
     """
     readme_patterns = ["readme", "read.me"]
-    base_path = sub_path.rstrip("/")
+    base_path = (sub_path or "").rstrip("/")
 
     for item in tree_items:
         if item.get("type") != "blob":
@@ -133,7 +132,7 @@ def find_readme(tree_items: List[Dict], sub_path: str = "") -> Optional[str]:
         if not path:
             continue
 
-        if base_path and not path.startswith(base_path):
+        if sub_path is not None and path != base_path and path.rpartition("/")[0] != base_path:
             continue
 
         name = path.lower().split("/")[-1]
@@ -471,6 +470,8 @@ def find_license_files_detailed(path_map: Dict[str, Any], sub_path: str, keyword
         logger.warning(f"Invalid path map format: {path_map}")
         return results
 
+    exact_filenames = path_map.get("exact_filenames", ())
+
     # Ensure tree is a list
     tree_items = path_map.get("tree", [])
     if not isinstance(tree_items, list):
@@ -505,7 +506,7 @@ def find_license_files_detailed(path_map: Dict[str, Any], sub_path: str, keyword
 
         name = path.lower().split("/")[-1]
 
-        if any(keyword in name for keyword in keywords):
+        if name in exact_filenames or any(keyword in name for keyword in keywords):
             logger.debug(f"Found license file: {path}")
 
             # Convert GitHub API URL to GitHub web interface URL
@@ -694,7 +695,11 @@ def construct_copyright_notice(year: str, owner: str, repo: str, ref: str, compo
     return copyright_notice
 
 
-async def construct_copyright_notice_async(year: str, owner: str, repo: str, ref: str, component_name: str, readme_content: Optional[str] = None, license_content: Optional[str] = None) -> str:
+async def construct_copyright_notice_async(
+    year: str, owner: str, repo: str, ref: str, component_name: str,
+    readme_content: Optional[str] = None, license_content: Optional[str] = None,
+    *, defer_default: bool = False,
+) -> Optional[str]:
     """
     Constructs a copyright notice for a component asynchronously.
 
@@ -712,6 +717,7 @@ async def construct_copyright_notice_async(year: str, owner: str, repo: str, ref
         component_name (str): Name of the component
         readme_content (Optional[str]): README content
         license_content (Optional[str]): License content
+        defer_default: Leave missing notices blank until font fallbacks and final export.
 
     Returns:
         str: Constructed copyright notice
@@ -741,7 +747,7 @@ async def construct_copyright_notice_async(year: str, owner: str, repo: str, ref
                     llm_logger.info("No copyright notice found in LLM response")
         except Exception as e:
             llm_logger.error(f"Error using LLM for copyright analysis: {str(e)}", exc_info=True)
-    if not copyright_notice:
+    if not copyright_notice and not defer_default:
         year_prefix = f"{year} " if year else ""
         copyright_notice = f"Copyright (c) {year_prefix}{component_name} original author and authors"
         llm_logger.info(f"Constructed default copyright notice: {copyright_notice}")

@@ -135,43 +135,31 @@ def test_deduplicate_license_files():
 @pytest.mark.asyncio
 async def test_find_github_url_from_package_url_success(monkeypatch):
     monkeypatch.setattr(github_utils, "USE_LLM", True)
-
-    # 构造 Qwen风格的 mock response
-    class MockChoice:
-        class Message:
-            content = '{"github_url": "https://github.com/owner/repo", "confidence": 0.85}'
-        message = Message()
-    class MockResponse:
-        choices = [MockChoice()]
-        def model_dump_json(self):
-            return '{"choices":[{"message":{"content":"{\\"github_url\\": \\"https://github.com/owner/repo\\", \\"confidence\\": 0.85}"}}]}'
-    mock_client = AsyncMock()
-    mock_client.chat.completions.create = AsyncMock(return_value=MockResponse())
-    monkeypatch.setattr(github_utils, "AsyncOpenAI", lambda **kwargs: mock_client)
-
+    complete = AsyncMock(return_value='{"github_url": "https://github.com/owner/repo", "confidence": 0.85}')
+    monkeypatch.setattr(github_utils, "complete_async", complete)
     result = await github_utils.find_github_url_from_package_url("https://pypi.org/project/xxx", name="xxx")
+    complete.assert_awaited_once()
+    assert complete.await_args.args[0] == "github_url_finder"
     assert result == "https://github.com/owner/repo"
 
 @pytest.mark.asyncio
 async def test_find_github_url_from_package_url_low_confidence(monkeypatch):
     monkeypatch.setattr(github_utils, "USE_LLM", True)
-    class MockResponse:
-        text = '{"github_url": "https://github.com/owner/repo", "confidence": 0.5}'
-    mock_model = AsyncMock()
-    mock_model.generate_content = AsyncMock(return_value=MockResponse())
-    monkeypatch.setattr(github_utils.genai, "GenerativeModel", lambda model: mock_model)
+    complete = AsyncMock(return_value='{"github_url": "https://github.com/owner/repo", "confidence": 0.5}')
+    monkeypatch.setattr(github_utils, "complete_async", complete)
     result = await github_utils.find_github_url_from_package_url("https://pypi.org/project/xxx", name="xxx")
+    complete.assert_awaited_once()
+    assert complete.await_args.args[0] == "github_url_finder"
     assert result is None
 
 @pytest.mark.asyncio
 async def test_find_github_url_from_package_url_no_json(monkeypatch):
     monkeypatch.setattr(github_utils, "USE_LLM", True)
-    class MockResponse:
-        text = "not a json"
-    mock_model = AsyncMock()
-    mock_model.generate_content = AsyncMock(return_value=MockResponse())
-    monkeypatch.setattr(github_utils.genai, "GenerativeModel", lambda model: mock_model)
+    complete = AsyncMock(return_value='not a json')
+    monkeypatch.setattr(github_utils, "complete_async", complete)
     result = await github_utils.find_github_url_from_package_url("https://pypi.org/project/xxx", name="xxx")
+    complete.assert_awaited_once()
+    assert complete.await_args.args[0] == "github_url_finder"
     assert result is None
 
 @pytest.mark.asyncio
