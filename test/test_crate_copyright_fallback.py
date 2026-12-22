@@ -37,7 +37,7 @@ async def test_crate_copyright_extraction_is_fallback(
     monkeypatch.setattr(github_utils, "process_github_repository", fake_github)
     calls = []
 
-    async def fake_extract(content):
+    async def fake_extract(content, *, target, fallback):
         calls.append(content)
         return "Copyright 2023 Crate Owner"
 
@@ -65,7 +65,7 @@ async def test_crate_copyright_fallback_when_github_fails(monkeypatch):
     monkeypatch.setattr(github_utils, "process_github_repository", failing_github)
     calls = []
 
-    async def fake_extract(content):
+    async def fake_extract(content, *, target, fallback):
         calls.append(content)
         return "Copyright 2023 Crate Owner"
 

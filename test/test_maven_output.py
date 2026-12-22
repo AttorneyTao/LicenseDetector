@@ -14,9 +14,15 @@ MEDIA3_URL = "https://dl.google.com/dl/android/maven2/androidx/media3/media3-com
 MEDIA3_PAGE = "https://mvnrepository.com/artifact/androidx.media3/media3-common/1.0.0"
 
 
+def copyright_reply(*notices):
+    if utils.copyright_scope.enabled():
+        return json.dumps({"project": list(notices), "additional": []})
+    return json.dumps({"copyright_notice": "; ".join(notices) or None})
+
+
 @pytest.fixture
 def llm(monkeypatch):
-    mock = Mock(return_value=json.dumps({"copyright_notice": None}))
+    mock = Mock(return_value=copyright_reply())
     monkeypatch.setattr(utils, "USE_LLM", True)
     monkeypatch.setattr(utils, "complete_sync", mock)
     return mock
@@ -49,7 +55,7 @@ def test_media3_no_fabricated_year_or_owner(llm, pom_http):
     output = utils.fill_blank_copyright_notices(pd.DataFrame([result]))
     assert output.loc[0, "copyright_notice"] == "Copyright androidx.media3:media3-common Original author and authors"
     llm.assert_called_once()
-    assert llm.call_args.args[0] == "copyright_extract"
+    assert llm.call_args.args[0] == ("copyright_scope" if utils.copyright_scope.enabled() else "copyright_extract")
     pom_http.assert_called_once_with(analysis["pom_url"])
 
 
@@ -70,7 +76,7 @@ def test_slf4j_parent_javadoc_template_is_not_copyright(llm, pom_http):
 @pytest.mark.parametrize("namespace", ["", ' xmlns="http://maven.apache.org/POM/4.0.0"'])
 def test_real_xml_comment_and_description_use_existing_llm_unchanged(llm, namespace):
     notice = "© 2017–2022 Example Authors; Portions © Another Contributor"
-    llm.return_value = json.dumps({"copyright_notice": notice})
+    llm.return_value = copyright_reply(*notice.split("; "))
     pom = f'<project{namespace}><!-- © 2017–2022 Example Authors --><description>Portions © Another Contributor</description></project>'
     assert maven._extract_pom_copyright(pom) == notice
     content = llm.call_args.kwargs["context"]["content"]
@@ -80,7 +86,7 @@ def test_real_xml_comment_and_description_use_existing_llm_unchanged(llm, namesp
 
 def test_pom_header_outside_project_is_preserved(llm):
     notice = "Copyright 2001-2020 Example Foundation"
-    llm.return_value = json.dumps({"copyright_notice": notice})
+    llm.return_value = copyright_reply(notice)
     pom = f'<?xml version="1.0" encoding="UTF-8"?><!-- {notice} --><project><name>Example</name></project>'
     assert maven._extract_pom_copyright(pom) == notice
     assert notice in llm.call_args.kwargs["context"]["content"]
@@ -107,7 +113,7 @@ def test_llm_failure_does_not_break_pom_license(llm, pom_http):
 
 
 def test_legacy_pom_parser_uses_llm_instead_of_first_copyright_line(llm):
-    llm.return_value = json.dumps({"copyright_notice": "© Example Contributors"})
+    llm.return_value = copyright_reply("© Example Contributors")
     licenses, _, notice = maven._extract_license_from_pom("<project><description>© Example Contributors</description></project>")
     assert notice == "© Example Contributors"
     llm.assert_called_once()

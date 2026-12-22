@@ -32,6 +32,7 @@ from urllib.parse import urlparse, quote, unquote, urljoin
 import aiohttp
 from bs4 import BeautifulSoup
 
+from . import copyright_scope
 from core.config import SCORE_THRESHOLD
 from core.llm_service import complete_async
 from core.utils import (
@@ -717,7 +718,22 @@ def dep5_license_to_spdx(
     return " ".join(rendered)
 
 
-def parse_dep5_copyright(text: str, normalized: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def _dep5_notices(stanzas, name):
+    project, additional = [], []
+    for stanza in stanzas:
+        paths = stanza.get("Files__full", stanza["Files"]).split()
+        notice = " ".join(line.strip() for line in stanza.get("Copyright__full", "").splitlines() if line.strip())
+        if not notice:
+            continue
+        if "*" in paths:
+            project.append(notice)
+        elif any(copyright_scope.bundled_path(path) for path in paths):
+            additional.append(notice)
+    notices = copyright_scope.Notices(tuple(project), tuple(additional))
+    return notices.render(copyright_scope.default_notice(name)) if project or additional else None
+
+
+def parse_dep5_copyright(text: str, normalized: Optional[Dict[str, str]] = None, *, name=None) -> Dict[str, Any]:
     """确定性解析 DEP-5 copyright 文件。
 
     Returns:
@@ -767,11 +783,14 @@ def parse_dep5_copyright(text: str, normalized: Optional[Dict[str, str]] = None)
 
     expression = _compose_spdx_expression(primary_license, bundled)
 
-    copyright_notice = primary_stanza.get("Copyright__full") or primary_stanza.get("Copyright")
-    if copyright_notice:
-        copyright_notice = " ".join(
-            line.strip() for line in copyright_notice.splitlines() if line.strip()
-        ).strip()
+    if copyright_scope.enabled():
+        copyright_notice = _dep5_notices(files_stanzas, name or header.get("Upstream-Name", ""))
+    else:
+        copyright_notice = primary_stanza.get("Copyright__full") or primary_stanza.get("Copyright")
+        if copyright_notice:
+            copyright_notice = " ".join(
+                line.strip() for line in copyright_notice.splitlines() if line.strip()
+            ).strip()
 
     return {
         "is_dep5": True,
@@ -914,12 +933,12 @@ async def process_deb_package(
             info=info,
         )
 
-    parsed = parse_dep5_copyright(copyright_text)
+    parsed = parse_dep5_copyright(copyright_text, name=name)
     unmapped = parsed.get("unmapped_licenses") or []
     normalized = {}
     if unmapped:
         normalized = await _standardize_dep5_licenses(copyright_text, unmapped)
-        parsed = parse_dep5_copyright(copyright_text, normalized)
+        parsed = parse_dep5_copyright(copyright_text, normalized, name=name)
     license_expression = parsed.get("spdx_expression")
     unresolved = parsed.get("unmapped_licenses") or []
     if unresolved:

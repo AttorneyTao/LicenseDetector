@@ -96,7 +96,7 @@ def isolated(monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(pypi_utils.asyncio, "sleep", sleep)
 
-    def notice(content):
+    def notice(content, *, target=None, fallback=None):
         if "historical-readme" in content:
             return OLD_NOTICE
         if "latest-readme" in content:

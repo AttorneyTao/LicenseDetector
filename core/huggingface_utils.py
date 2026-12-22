@@ -13,6 +13,7 @@ import aiohttp
 from bs4 import BeautifulSoup
 import yaml
 
+from . import copyright_scope
 from .utils import analyze_license_content_async, extract_copyright_info_async, is_blank_value, prepare_license_text
 
 logger = logging.getLogger('main')
@@ -258,7 +259,9 @@ async def process_huggingface_repository(url, version=None, name=None):
         expression = (analysis or {}).get('spdx_expression') or next(iter((analysis or {}).get('licenses') or []), None)
         if not expression or expression.upper() in {'UNKNOWN', 'NONE', 'NOASSERTION', 'UNLICENSED'}:
             raise ValueError('No explicit HF license identified from the selected evidence')
-        notice = await extract_copyright_info_async(content)
+        notice = await extract_copyright_info_async(
+            content, target=ref.repo, fallback=copyright_scope.default_notice(name or ref.repo),
+        )
         analysis.update(huggingface_repo_type=ref.kind, huggingface_commit=sha,
                         huggingface_input_path=ref.path, huggingface_license_declaration=declaration,
                         huggingface_download_policy='Metadata and text evidence only; no weights or archives',

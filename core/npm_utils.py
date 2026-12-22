@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 from dotenv import load_dotenv
+from . import copyright_scope
 from .config import LLM_CONFIG
 from .llm_service import complete_sync
 from .utils import (
@@ -847,7 +848,7 @@ async def process_npm_repository(url: str, version: Optional[str] = None) -> Dic
     use_github_fields = github_scan_success and not npm_license_conflicts_with_repo
 
     # 处理 copyright_notice 逻辑
-    if use_github_fields and github_copyright_notice and "original author and authors" not in github_copyright_notice:
+    if use_github_fields and copyright_scope.usable_github_notice(github_copyright_notice):
         final_copyright_notice = github_copyright_notice
         logger.info("Using GitHub copyright_notice: %s", final_copyright_notice)
     else:

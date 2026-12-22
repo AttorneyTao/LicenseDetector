@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlparse
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 from dotenv import load_dotenv
+from . import copyright_scope
 from .config import LLM_CONFIG
 from .llm_service import complete_sync
 from .utils import (
@@ -629,16 +630,19 @@ async def process_crate_repository(url: str, version: Optional[str] = None) -> D
             logger.error("Failed to call process_github_repository: %s", e, exc_info=True)
 
     # GitHub 的有效版权信息优先；只有缺失或为通用占位文本时才分析 crate README。
-    if github_copyright_notice and "original author and authors" not in github_copyright_notice:
+    if copyright_scope.usable_github_notice(github_copyright_notice):
         final_copyright_notice = github_copyright_notice
         logger.info("Using GitHub copyright_notice; skipped crate README extraction")
     else:
+        default = f"Copyright(c) {dt.year} {author}".strip()
         try:
-            final_copyright_notice = await extract_copyright_info_async(readme_content or "")
+            final_copyright_notice = await extract_copyright_info_async(
+                readme_content or "", target=crate_name, fallback=default,
+            )
         except Exception:
-            final_copyright_notice = extract_copyright_info(readme_content or "")
+            final_copyright_notice = None if copyright_scope.enabled() else extract_copyright_info(readme_content or "")
         if not final_copyright_notice:
-            final_copyright_notice = f"Copyright(c) {dt.year} {author}".strip()
+            final_copyright_notice = default
         logger.debug("Crate fallback copyright notice: %s", final_copyright_notice)
 
     final_license_analysis = (

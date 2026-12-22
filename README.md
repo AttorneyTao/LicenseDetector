@@ -83,6 +83,7 @@ CLI 将结果保存为 `outputs/output_YYYY-MM-DD_HH-MM-SS.xlsx` 和 `outputs/ou
 - `risk_level` 根据 `license_risk.yaml` 与去重后的项目逐项匹配，项目内 `OR` 取较低的已知风险，用分号对应列示。
 - `license_files` 优先采用可确认的许可证网页或含许可的页面；包下载地址作为没有合适网页时的兜底。最终链接优化只调整链接，不改许可结论。
 - 最终输出中仍为空的 `copyright_notice` 填为 `Copyright <input_name> Original author and authors`。该文本是系统兜底内容，应与从原文提取的声明区分。
+- 可选开关 `COPYRIGHT_SCOPE_ANALYSIS_ENABLED=true` 在已有的软件版权提取请求内区分项目声明和附带声明，默认关闭。项目声明缺失时先沿用该路径的兜底，再用分号追加明确披露的随包组件、文档或部分代码的声明。单个源文件的版权头不代表整个项目。该开关不影响字体专用提取。
 
 ## 部署与维护
 

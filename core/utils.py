@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, NamedTuple, Optional, Set
+from . import copyright_scope
 from .config import LLM_CONFIG, THIRD_PARTY_KEYWORDS
 from .llm_service import complete_sync, complete_async
 from dotenv import load_dotenv
@@ -540,6 +541,44 @@ def find_license_files_detailed(path_map: Dict[str, Any], sub_path: str, keyword
     return results
 
 
+def _scope_request(content, target):
+    prompt = PROMPTS["copyright_scope"].format(
+        target=target or "the described project", content=content,
+    )
+    return prompt, {"content": content}
+
+
+def _scope_response(response, content):
+    notices = copyright_scope.parse(response, content)
+    if notices is None:
+        logger.warning("Invalid copyright attribution, using existing fallback")
+    return notices or copyright_scope.Notices()
+
+
+def scoped_copyright(content: str, target: str) -> copyright_scope.Notices:
+    if not USE_LLM or not content or not content.strip():
+        return copyright_scope.Notices()
+    try:
+        prompt, context = _scope_request(content, target)
+        response = complete_sync("copyright_scope", prompt, context=context)
+        return _scope_response(response, content)
+    except Exception as exc:
+        logger.warning("Copyright attribution failed (%s)", type(exc).__name__)
+        return copyright_scope.Notices()
+
+
+async def scoped_copyright_async(content: str, target: str) -> copyright_scope.Notices:
+    if not USE_LLM or not content or not content.strip():
+        return copyright_scope.Notices()
+    try:
+        prompt, context = _scope_request(content, target)
+        response = await complete_async("copyright_scope", prompt, context=context)
+        return _scope_response(response, content)
+    except Exception as exc:
+        logger.warning("Copyright attribution failed (%s)", type(exc).__name__)
+        return copyright_scope.Notices()
+
+
 def extract_copyright_info(content: str) -> Optional[str]:
     """
     Extracts copyright information from text content.
@@ -590,7 +629,9 @@ def extract_copyright_info(content: str) -> Optional[str]:
     return None
 
 
-async def extract_copyright_info_async(content: str) -> Optional[str]:
+async def extract_copyright_info_async(
+    content: str, *, target: str = "", fallback: Optional[str] = None,
+) -> Optional[str]:
     """
     Async version of extract_copyright_info that uses the provider's async API.
 
@@ -598,6 +639,12 @@ async def extract_copyright_info_async(content: str) -> Optional[str]:
     """
     if not USE_LLM or not content or not content.strip():
         return None
+
+    if copyright_scope.enabled() and target:
+        notices = await scoped_copyright_async(content, target)
+        if not notices.project and not notices.additional:
+            return None
+        return notices.render(fallback or copyright_scope.default_notice(target))
 
     try:
         prompt = PROMPTS["copyright_extract"].format(content=content)
@@ -658,6 +705,10 @@ def construct_copyright_notice(year: str, owner: str, repo: str, ref: str, compo
     if license_content:
         combined_content += license_content
 
+    if copyright_scope.enabled():
+        notices = scoped_copyright(combined_content, component_name)
+        return notices.render(f"Copyright (c) {year} {component_name} original author and authors")
+
     if combined_content:
         # Use LLM to analyze copyright information
         try:
@@ -698,7 +749,8 @@ def construct_copyright_notice(year: str, owner: str, repo: str, ref: str, compo
 async def construct_copyright_notice_async(
     year: str, owner: str, repo: str, ref: str, component_name: str,
     readme_content: Optional[str] = None, license_content: Optional[str] = None,
-    *, defer_default: bool = False, font_mode: bool = False,
+    *, defer_default: bool = False, font_mode: bool = False, target: Optional[str] = None,
+    license_path: str = "",
 ) -> Optional[str]:
     """
     Constructs a copyright notice for a component asynchronously.
@@ -719,6 +771,8 @@ async def construct_copyright_notice_async(
         license_content (Optional[str]): License content
         defer_default: Leave missing notices blank until font fallbacks and final export.
         font_mode: Use the attribution instructions for font files and font pages.
+        target: Software component under review, which may differ from the repository name.
+        license_path: Selected license path relative to the component, if available.
 
     Returns:
         str: Constructed copyright notice
@@ -731,6 +785,16 @@ async def construct_copyright_notice_async(
     if license_content:
         combined_content += license_content
     llm_logger = logging.getLogger('llm_interaction')
+    if not font_mode and copyright_scope.enabled():
+        if readme_content and license_content:
+            combined_content = f"README:\n{readme_content}\n\nLicense evidence:\n{license_content}"
+        notices = await scoped_copyright_async(combined_content, target or component_name)
+        if license_content and copyright_scope.bundled_path(license_path):
+            notices = notices.restrict_bundled_file(license_content)
+        if defer_default and not notices.project and not notices.additional:
+            return None
+        year_prefix = f"{year} " if year else ""
+        return notices.render(f"Copyright (c) {year_prefix}{component_name} original author and authors")
     if combined_content:
         try:
             template = "font_copyright_analysis" if font_mode else "copyright_analysis"
@@ -1543,6 +1607,6 @@ def fill_blank_copyright_notices(output_df: pd.DataFrame) -> pd.DataFrame:
     if blank.any():
         names = output_df["input_name"] if "input_name" in output_df.columns else pd.Series("", index=output_df.index)
         output_df.loc[blank, "copyright_notice"] = names.loc[blank].map(
-            lambda name: f"Copyright {'' if pd.isna(name) else name} Original author and authors"
+            lambda name: copyright_scope.default_notice('' if pd.isna(name) else name)
         )
     return output_df

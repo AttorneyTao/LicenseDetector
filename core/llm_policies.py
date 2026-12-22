@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
+from . import copyright_scope
+
 
 Context = Mapping[str, Any]
 Validator = Callable[[str, Context], str | None]
@@ -171,6 +173,7 @@ def _spdx(response: str, context: Context) -> str | None:
 WEEK = 7 * 24 * 60 * 60
 POLICIES: dict[str, TaskPolicy] = {
     "license_analysis": TaskPolicy(1, WEEK, _license_analysis),
+    "copyright_scope": TaskPolicy(1, WEEK, copyright_scope.cache_value),
     "copyright_extract": TaskPolicy(1, WEEK, _copyright_json),
     "copyright_analysis": TaskPolicy(1, WEEK, _copyright_text),
     "crate_version": TaskPolicy(1, 24 * 60 * 60, _version),

@@ -1,5 +1,6 @@
 """Exercise the font audit with local evidence and a mocked model transport."""
 
+import json
 from io import BytesIO
 from unittest.mock import AsyncMock
 
@@ -42,11 +43,16 @@ async def test_extra_attribution_instructions_are_limited_to_font_mode():
     assert await evidence.font_notice("Sample", license_text=OTHER) == OTHER
     font_prompt = utils.complete_async.await_args.args[1]
     assert "continuation lines" in font_prompt
+    if utils.copyright_scope.enabled():
+        utils.complete_async.return_value = json.dumps({"project": [OTHER], "additional": []})
     assert await utils.construct_copyright_notice_async(
         "2025", "org", "repo", "main", "Sample", license_content=OTHER
     ) == OTHER
     package_prompt = utils.complete_async.await_args.args[1]
-    assert package_prompt == utils.PROMPTS["copyright_analysis"].format(combined_content=OTHER)
+    if utils.copyright_scope.enabled():
+        assert package_prompt == utils.PROMPTS["copyright_scope"].format(target="Sample", content=OTHER)
+    else:
+        assert package_prompt == utils.PROMPTS["copyright_analysis"].format(combined_content=OTHER)
     assert "continuation lines" not in package_prompt
 
 

@@ -6,6 +6,7 @@ import time
 import logging
 import requests
 import yaml
+from . import copyright_scope
 from .llm_service import complete_sync
 from datetime import datetime, timezone
 from requests.adapters import HTTPAdapter
@@ -583,14 +584,14 @@ async def process_pypi_repository(url: str, version: Optional[str] = None) -> Di
             if not author:
                 author = f"{package_name} original author and authors"
             
+            default = f"Copyright (c) {datetime.now(timezone.utc).year} {author}"
             try:
-                copyright_notice = await extract_copyright_info_async(readme_content)
+                copyright_notice = await extract_copyright_info_async(
+                    readme_content, target=package_name, fallback=default,
+                )
             except Exception:
-                copyright_notice = extract_copyright_info(readme_content)
-            if not copyright_notice:
-                current_year = datetime.now(timezone.utc).year
-                copyright_notice = f"Copyright (c) {current_year} {author}"
-            final_copyright_notice = copyright_notice
+                copyright_notice = None if copyright_scope.enabled() else extract_copyright_info(readme_content)
+            final_copyright_notice = copyright_notice or default
             
             license_determination_reason = "Fetched from PyPI registry"
 

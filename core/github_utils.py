@@ -19,6 +19,7 @@ import aiofiles
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from core.npm_utils import is_npm_package_url, process_npm_repository
 from core.pypi_utils import process_pypi_repository, resolve_pythonhosted_reference
+from . import copyright_scope
 from core.utils import analyze_license_content, construct_copyright_notice, find_license_files, find_readme, find_top_level_thirdparty_dirs, is_sha_version, analyze_license_content_async, construct_copyright_notice_async, find_license_files_detailed, prepare_license_text, is_purl, parse_purl, purl_to_url, is_blank_value
 from core.nuget_utils import process_nuget_packages, check_if_nuget_package_exists
 from core.github_license import FileEvidence, project_declaration, select_project_files, verified_project_analysis
@@ -1558,11 +1559,17 @@ async def process_github_repository(
 
         tree = []
 
-        async def copyright_for(analysis, *, license_text=None, readme=None, directory=""):
+        async def copyright_for(analysis, *, license_text=None, readme=None, directory="", path=""):
             if not font_mode:
+                options = {}
+                if copyright_scope.enabled():
+                    options["target"] = name or component_name
+                    options["license_path"] = path.removeprefix(directory + "/")
+                    if license_text and same_scope and directory == scope and not readme:
+                        readme = copyright_scope.readme_context(readme_content, license_text)
                 return await construct_copyright_notice_async(
                     await get_github_last_update_time(api, owner, repo, resolved_version),
-                    owner, repo, resolved_version, component_name, readme, license_text
+                    owner, repo, resolved_version, component_name, readme, license_text, **options
                 )
             from core.font_copyright import embedded_notice, font_notice, github_fonts, referenced_notice
 
@@ -1891,7 +1898,9 @@ async def process_github_repository(
                 elif conflict:
                     determination_reason += f". Conflicting README declaration: {readme_expression}"
 
-                copyright_notice = await copyright_for(analysis, license_text=primary.content, directory=scope)
+                copyright_notice = await copyright_for(
+                    analysis, license_text=primary.content, directory=scope, path=primary.path,
+                )
                 return {
                     "input_url": input_url,
                     "repo_url": repo_url,

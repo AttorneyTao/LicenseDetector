@@ -73,7 +73,7 @@ async def test_crate_without_github_still_uses_versioned_registry_page(monkeypat
     async def fake_resolve(**kwargs):
         return "0.1.0", False
 
-    async def fake_copyright(text):
+    async def fake_copyright(text, *, target, fallback):
         return None
 
     monkeypatch.setattr(crate_utils, "resolve_crate_version", fake_resolve)

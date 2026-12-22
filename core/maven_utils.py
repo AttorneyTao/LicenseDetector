@@ -46,6 +46,8 @@ from typing import Optional, Dict, Tuple, List, Any
 from urllib.parse import urlparse, unquote
 import logging
 
+from . import copyright_scope
+
 # requests is a commonly available third party HTTP client.  It
 # provides better ergonomics than urllib.request and is used
 # throughout this module for simplicity.  If requests is not
@@ -845,7 +847,10 @@ def fetch_license_from_maven_repository(
     evidence = _fetch_verified_pom(gav, repository_base_url, pom_url)
     if evidence is None:
         return None, None, None
-    return _analyze_verified_pom(gav, repository_base_url, *evidence)
+    expression, url, notice = _analyze_verified_pom(gav, repository_base_url, *evidence)
+    if isinstance(notice, copyright_scope.Notices):
+        notice = notice.render(copyright_scope.default_notice(f"{gav.group_id}:{gav.artifact_id}"))
+    return expression, url, notice
 
 
 def _analyze_verified_pom(gav, repository_base_url, pom_text, pom_url):
@@ -876,7 +881,8 @@ def _extract_license_from_pom_recursive(
     gav: GAV,
     max_depth: int = 5,
     repository_base_url: str = _DEFAULT_MAVEN_CENTRAL_BASE,
-) -> Tuple[List[Dict], Optional[str], Optional[str]]:
+    copyright_target: Optional[str] = None,
+) -> Tuple[List[Dict], Optional[str], str | copyright_scope.Notices | None]:
     """
     递归提取POM中的license信息，直到找到license或达到最大深度。
     """
@@ -929,7 +935,8 @@ def _extract_license_from_pom_recursive(
                     "url": url_text.strip() if url_text else None
                 })
 
-    copyright_notice = _extract_pom_copyright(pom_xml)
+    target = copyright_target or f"{gav.group_id}:{gav.artifact_id}"
+    copyright_notice = _extract_pom_copyright(pom_xml, target=target, is_parent_pom=bool(copyright_target))
 
     logger.debug(f"Current POM {gav.group_id}:{gav.artifact_id}:{gav.version} - Licenses found: {len(licenses_list)}, Copyright: {copyright_notice}")
 
@@ -999,7 +1006,14 @@ def _extract_license_from_pom_recursive(
                     parent_gav,
                     max_depth - 1,
                     repository_base_url=repository_base_url,
+                    copyright_target=target,
                 )
+                if (isinstance(parent_copyright, copyright_scope.Notices)
+                        and isinstance(copyright_notice, copyright_scope.Notices)):
+                    copyright_notice = copyright_scope.Notices(
+                        copyright_notice.project or parent_copyright.project,
+                        copyright_notice.additional + parent_copyright.additional,
+                    )
                 # 如果parent POM找到了license信息，返回parent的结果
                 if parent_licenses and len(parent_licenses) > 0:
                     logger.debug(f"Found licenses in parent POM: {parent_licenses}")
@@ -1088,7 +1102,9 @@ def _convert_licenses_to_spdx(licenses_list: List[Dict]) -> Optional[str]:
     return None
 
 
-def _extract_pom_copyright(pom_xml: str) -> Optional[str]:
+def _extract_pom_copyright(
+    pom_xml: str, *, target: str = "", is_parent_pom: bool = False,
+) -> str | copyright_scope.Notices | None:
     """Use the existing LLM extractor on POM metadata, excluding build templates."""
     logger = logging.getLogger("maven_utils.copyright")
     try:
@@ -1116,6 +1132,17 @@ def _extract_pom_copyright(pom_xml: str) -> Optional[str]:
         from core.utils import extract_copyright_info
 
         content = "\n".join([*outer_comments, ET.tostring(root, encoding="unicode")])
+        if copyright_scope.enabled():
+            from core.utils import scoped_copyright
+
+            if is_parent_pom:
+                target += " (parent POM evidence, only notices explicitly covering this child apply)"
+            notices = scoped_copyright(content, target)
+            if not notices.project and not notices.additional:
+                return None
+            if target:
+                return notices
+            return notices.render(copyright_scope.default_notice(root.findtext("{*}artifactId") or ""))
         notice = extract_copyright_info(content)
         if isinstance(notice, str) and notice.strip().lower() not in {"", "none", "null"}:
             return notice.strip()
@@ -1203,7 +1230,13 @@ def analyze_maven_repository_url(
             # Preserve the first verified version even if license extraction fails.
             result.update(repository_base_url=base, pom_url=verified_url, version_verified=True)
             result.pop("copyright", None)
-            if cp_notice:
+            result.pop("copyright_additional", None)
+            if isinstance(cp_notice, copyright_scope.Notices):
+                if cp_notice.project:
+                    result["copyright"] = cp_notice.render("")
+                elif cp_notice.additional:
+                    result["copyright_additional"] = list(cp_notice.additional)
+            elif cp_notice:
                 result["copyright"] = cp_notice
         if lic_name:
             result["license"] = lic_name
@@ -1246,6 +1279,10 @@ def build_maven_repository_result(
     license_page = f"https://mvnrepository.com/artifact/{group_id}/{artifact_id}"
     if resolved_version:
         license_page += f"/{resolved_version}"
+    notice = analysis.get("copyright")
+    if copyright_scope.enabled() and not notice and analysis.get("copyright_additional"):
+        default = copyright_scope.default_notice(name or f"{group_id}:{artifact_id}")
+        notice = copyright_scope.Notices(additional=tuple(analysis["copyright_additional"])).render(default)
     return {
         "input_url": input_url,
         "repo_url": None,
@@ -1262,7 +1299,7 @@ def build_maven_repository_result(
         "has_license_conflict": False,
         "readme_license": None,
         "license_file_license": license_expression,
-        "copyright_notice": analysis.get("copyright"),
+        "copyright_notice": notice,
         "status": "success",
         "input_name": name,
     }

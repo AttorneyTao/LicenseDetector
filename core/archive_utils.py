@@ -458,7 +458,7 @@ async def analyze_extracted_directory(
         license_type = license_analysis.get("spdx_expression") or license_analysis["licenses"][0]
         copyright_notice = await construct_copyright_notice_async(
             year, component_name, component_name, resolved_version or "",
-            component_name, readme_content, license_content
+            component_name, readme_content, license_content, license_path=selected_rel_path or ""
         )
         return {
             "input_url": source_url,

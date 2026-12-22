@@ -81,9 +81,13 @@ def setup(monkeypatch):
     monkeypatch.setattr(c,'analyze_license_content_async',model)
     # Exercise the original copyright function; mock only the model transport.
     async def copyright_model(task,prompt,**kwargs):
-        assert task=='copyright_analysis'
         content=kwargs['context']['content']
-        return '; '.join(value for value in (NOTICE,OTHER_NOTICE) if value in content) or 'None'
+        notices = [value for value in (NOTICE, OTHER_NOTICE) if value in content]
+        if utils.copyright_scope.enabled():
+            assert task == 'copyright_scope'
+            return json.dumps(dict(project=notices, additional=[]))
+        assert task == 'copyright_analysis'
+        return '; '.join(notices) or 'None'
     llm=AsyncMock(side_effect=copyright_model)
     monkeypatch.setattr(utils,'complete_async',llm)
     return model,llm

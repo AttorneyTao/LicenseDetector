@@ -1,5 +1,7 @@
 """npm copyright fallbacks must never invent the current year."""
 
+import json
+
 import pytest
 
 from core import npm_utils, utils
@@ -32,7 +34,10 @@ async def test_npm_fallback_year(monkeypatch, publication_date, single_version, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('notice', ['Copyright 2014-2020 Demo Authors', 'Copyright Demo Authors'])
 async def test_extracted_notice_is_preserved_without_adding_year(monkeypatch, notice):
-    async def extract(*args, **kwargs):
+    async def extract(task, *args, **kwargs):
+        if utils.copyright_scope.enabled():
+            assert task == "copyright_scope"
+            return json.dumps({"project": [notice], "additional": []})
         return notice
 
     monkeypatch.setattr(utils, 'complete_async', extract)
